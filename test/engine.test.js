@@ -23,6 +23,11 @@ for (const { name, source, expect } of reference.programs) {
     const program = parseProgram(source);
     assert.equal(program.lathe, expect.lathe);
     assert.deepEqual(listed(program.problems), expect.problems, 'problems');
+    if (expect.angles) {
+      const angles = [0, 0];
+      program.segments.forEach((s, i) => { angles[0] += s.a1 * (i % 7 + 1); angles[1] += s.c1 * (i % 7 + 1); });
+      angles.forEach((v, k) => close(v, expect.angles[k], 'table angles'));
+    }
     assert.equal(program.segments.length, expect.segments, 'segments');
     close(program.duration, expect.duration, 'duration');
     const sums = new Array(8).fill(0);

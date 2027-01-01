@@ -4,7 +4,8 @@
 // stock, nx slices along the spindle with 3 rows: outer radius, inner radius,
 // and the pitch of the thread cut in that slice (0 for none).
 import { hasTip, isInsideTool, isThreadTool } from './directives.js';
-import { HOME } from './interpreter.js';
+import { HOME, toolAxis } from './interpreter.js';
+import { voxelMethods } from './voxels.js';
 
 const FRAMES = 24, RAPID_LIMIT = 0.05;
 export const INSERT_LENGTH = 12, MIN_BORE = 7;
@@ -32,6 +33,10 @@ export function latheProfile(tool, dz) {
 export class StockMap {
   constructor(stock, maxCells = 500) {
     this.stock = stock;
+    if (stock.five) {
+      this.makeGrid();
+      return;
+    }
     if (stock.bar) {
       const span = stock.length + stock.face;
       this.nx = clamp(Math.ceil(span / 0.05 - 1e-9), 2, maxCells * 3);
@@ -51,6 +56,7 @@ export class StockMap {
     this.reset();
   }
   reset() {
+    if (this.stock.five) return this.fillRaw();
     const n = this.nx;
     if (!this.stock.bar) return this.heights.fill(0);
     this.heights.fill(this.stock.diameter / 2, 0, n);
@@ -267,6 +273,8 @@ export class StockMap {
   }
 }
 
+Object.assign(StockMap.prototype, voxelMethods(stickout));
+
 function beyondTravel(p, k) {
   if (k.bar) return Math.abs(p.x) > 150 || p.z > 300;
   const around = 200, up = 150; // a small bench mill
@@ -281,7 +289,7 @@ export function analyze(program, maxCells = 500) {
   const map = new StockMap(program.stock, maxCells);
   const crashed = new Set();
   let table = false, rubbed = false, travelled = false, noHole = false;
-  const gap = program.duration / FRAMES;
+  const gap = program.duration / (program.stock.five ? FRAMES / 2 : FRAMES); // 3D snapshots are big
   let next = gap;
   const segs = program.segments;
   const problem = (s, severity, message) => out.problems.push({ line: s.line, severity, message });
@@ -301,7 +309,20 @@ export function analyze(program, maxCells = 500) {
           problem(s, 'error', 'Crash: the boring bar needs a hole of at least 7 mm; drill one first');
         }
       }
-      if (tool) {
+      if (tool && program.stock.five) {
+        const ub = toolAxis(s.a1, s.c1);
+        const v = map.carve(s.from, s.to, toolAxis(s.a0, s.c0), ub, tool);
+        out.removed += v;
+        // A single grid point is the limit of what can be told apart.
+        if (s.type === 'rapid' && v > 4 * map.voxel * map.voxel * map.voxel && !crashed.has(s.line)) {
+          crashed.add(s.line);
+          problem(s, 'error', 'Crash: rapid move (G0) runs through the stock');
+        }
+        if (!rubbed && map.holderRubsTilted(s.to, ub, tool)) {
+          rubbed = true;
+          problem(s, 'error', 'Crash: the tool holder rubs the workpiece');
+        }
+      } else if (tool) {
         const v = map.cut(s.from, s.to, tool, s.lead, s.phase);
         out.removed += v;
         if (s.type === 'rapid' && v > RAPID_LIMIT && !crashed.has(s.line)) {
@@ -342,6 +363,12 @@ function positionAt(s, time) {
   const span = s.t1 - s.t0;
   const t = span > 0 ? clamp((time - s.t0) / span, 0, 1) : 1;
   return { x: s.from.x + (s.to.x - s.from.x) * t, y: s.from.y + (s.to.y - s.from.y) * t, z: s.from.z + (s.to.z - s.from.z) * t };
+}
+
+export function anglesAt(s, time) {
+  const span = s.t1 - s.t0;
+  const t = span > 0 ? clamp((time - s.t0) / span, 0, 1) : 1;
+  return { a: s.a0 + (s.a1 - s.a0) * t, c: s.c0 + (s.c1 - s.c0) * t };
 }
 
 /**
@@ -397,8 +424,10 @@ export class Simulation {
     let frame = null;
     for (const fr of this.frames) if (fr.time <= t) frame = fr;
     if (t < this.now || (frame && frame.time > this.now)) {
-      if (frame) this.map.heights.set(frame.heights);
-      else this.map.reset();
+      if (frame) {
+        this.map.heights.set(frame.heights);
+        if (this.program.stock.five) this.map.touchAll();
+      } else this.map.reset();
       this.now = frame ? frame.time : 0;
       this.index = frame ? frame.index : 0;
       this.changed = true;
@@ -407,7 +436,10 @@ export class Simulation {
     for (; this.index < segs.length; this.index++) {
       const s = segs[this.index];
       const tool = this.program.tools.get(s.tool);
-      if (tool && (s.type === 'cut' || s.type === 'rapid'))
+      if (tool && (s.type === 'cut' || s.type === 'rapid') && this.program.stock.five) {
+        const from = Math.max(this.now, s.t0), to = Math.min(t, s.t1), p = anglesAt(s, from), q = anglesAt(s, to);
+        if (this.map.carve(positionAt(s, from), positionAt(s, to), toolAxis(p.a, p.c), toolAxis(q.a, q.c), tool) > 0) this.changed = true;
+      } else if (tool && (s.type === 'cut' || s.type === 'rapid'))
         if (this.map.cut(positionAt(s, Math.max(this.now, s.t0)), positionAt(s, Math.min(t, s.t1)), tool, s.lead, s.phase) > 0) this.changed = true;
       if (t < s.t1) break;
     }
@@ -415,11 +447,11 @@ export class Simulation {
   }
   state() {
     const segs = this.program.segments;
-    if (!segs.length) return { pos: { ...HOME }, line: 0, toolNumber: 0, tool: null, feed: 0, spindle: 0, done: false, reverse: false };
+    if (!segs.length) return { pos: { ...HOME }, line: 0, toolNumber: 0, tool: null, feed: 0, spindle: 0, done: false, reverse: false, a: 0, c: 0 };
     const s = segs[Math.min(this.index, segs.length - 1)];
     return {
       pos: positionAt(s, this.now), line: s.line, toolNumber: s.tool, tool: this.program.tools.get(s.tool) ?? null,
-      feed: s.feed, spindle: s.spindle, done: this.now >= this.program.duration, reverse: s.reverse,
+      feed: s.feed, spindle: s.spindle, done: this.now >= this.program.duration, reverse: s.reverse, ...anglesAt(s, this.now),
     };
   }
   timeOfLine(line) {

@@ -16,7 +16,7 @@ export const newTool = (number = 1, type = 'FLAT', extra = {}) =>
 export const sameShape = (a, b) =>
   a.type === b.type && a.diameter === b.diameter && a.angle === b.angle && a.nose === b.nose && a.width === b.width;
 export const newStock = (extra = {}) =>
-  ({ x: 0, y: 0, w: 100, l: 80, t: 20, guessed: false, bar: false, diameter: 40, length: 80, bore: 0, face: 0, ...extra });
+  ({ x: 0, y: 0, w: 100, l: 80, t: 20, guessed: false, five: false, round: false, bar: false, diameter: 40, length: 80, bore: 0, face: 0, ...extra });
 
 /** Number without trailing zeros, at most three decimals (matches C's %.3f). */
 export function fmt(value) {
@@ -67,13 +67,19 @@ export function parseDirective(comment) {
   const d = { stock: null, tool: null, lathe: false, error: '' };
   if (kind === 'MACHINE' && rest.text.trim() === 'LATHE') { d.lathe = true; return d; }
   if (kind === 'STOCK') {
-    const after = { text: rest.text };
+    let after = { text: rest.text };
     if (nextWord(after) === 'BAR') {
       const w = words(after.text);
       const D = w.D ?? 0, L = w.L ?? 0, B = w.B ?? 0, F = w.F ?? 0;
       if (!(D > 0 && L > 0)) d.error = 'STOCK BAR needs a diameter D and a length L, both greater than 0';
       else if (B < 0 || B >= D || F < 0) d.error = 'STOCK BAR: the bore B must be smaller than D, and F cannot be negative';
       else d.stock = newStock({ bar: true, diameter: D, length: L, bore: B, face: F });
+      return d;
+    }
+    if (nextWord(after = { text: rest.text }) === 'ROUND') {
+      const w = words(after.text), D = w.D ?? 0, H = w.H ?? 0;
+      if (!(D > 0 && H > 0)) d.error = 'STOCK ROUND needs a diameter D and a height H, both greater than 0';
+      else d.stock = newStock({ five: true, round: true, x: -D / 2, y: -D / 2, w: D, l: D, t: H, diameter: D });
       return d;
     }
     const w = words(rest.text);
@@ -121,6 +127,7 @@ export function formatStock(s) {
     if (s.face > 0) out += ' F' + fmt(s.face);
     return out + ')';
   }
+  if (s.round) return `(STOCK ROUND D${fmt(s.diameter)} H${fmt(s.t)})`;
   return `(STOCK X${fmt(s.x)} Y${fmt(s.y)} W${fmt(s.w)} L${fmt(s.l)} T${fmt(s.t)})`;
 }
 

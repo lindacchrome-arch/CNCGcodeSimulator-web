@@ -8,13 +8,14 @@ export const RAPID_FEED = 6000; // mm/min, assumed rapid rate for time estimates
 export const HOME = { x: 0, y: 0, z: 75 }; // machine zero, expressed in work coordinates
 
 const TOOL_CHANGE_SECONDS = 3, DEFAULT_FEED = 100, ARC_TOLERANCE = 0.01, PECK_CLEARANCE = 0.25;
+const ROTARY_RATE = 60, ROTARY_FEED = 30; // degrees a second: rapid table moves, and at most while cutting
 const MAX_PROBLEMS = 500, TAU = 2 * Math.PI, INCH = 25.4;
 const AXES = ['x', 'y', 'z'], LETTERS = ['X', 'Y', 'Z'];
 
 // G numbers are kept as tenths, so G90.1 is 901.
 const isCycle = g => [730, 810, 820, 830, 850, 890].includes(g);
 const isMotion = g => [0, 10, 20, 30, 800].includes(g) || isCycle(g);
-const isIgnored = g => g === 400 || g === 430 || g === 490 || (g >= 540 && g <= 590) || g === 610 || g === 640 || g === 940;
+const isIgnored = g => g === 400 || g === 430 || g === 434 || g === 490 || (g >= 540 && g <= 590) || g === 610 || g === 640 || g === 940;
 const UNSUPPORTED = { 840: 'G84 tapping', 930: 'G93 inverse time feed', 950: 'G95 feed per revolution' };
 const planeOf = g => g === 180 ? { a: 'z', b: 'x', c: 'y', i: 'K', j: 'I' }
   : g === 190 ? { a: 'y', b: 'z', c: 'x', i: 'J', j: 'K' }
@@ -77,6 +78,9 @@ class Interpreter {
     this.line = 0;
     this.time = 0;
     this.pos = { ...HOME };
+    this.five = false; // the A and C axes are in use
+    this.atA = 0; this.atC = 0; // where they are, in degrees
+    this.toA = 0; this.toC = 0; // where the next move takes them
     this.motion = 0;
     this.plane = 170;
     this.unit = 1;
@@ -107,7 +111,9 @@ class Interpreter {
     this.prog.segments.push({
       type, line: this.line, from: this.pos, to: { ...to }, t0: this.time, t1: this.time + seconds, tool: this.tool, feed: rate,
       spindle: this.spindleOn ? this.rpm((this.pos.x + to.x) / 2) : 0, reverse: this.spindleReverse, lead: this.lead, phase: this.phase,
+      a0: this.atA, c0: this.atC, a1: this.toA, c1: this.toC,
     });
+    this.atA = this.toA; this.atC = this.toC;
     this.time += seconds;
     this.pos = { ...to };
   }
@@ -115,9 +121,10 @@ class Interpreter {
   resolve(t) { return { x: t[0] ?? this.pos.x, y: t[1] ?? this.pos.y, z: t[2] ?? this.pos.z }; }
   distance(p) { return Math.hypot(p.x - this.pos.x, p.y - this.pos.y, p.z - this.pos.z); }
   rapid(to) {
-    const d = this.distance(to);
-    if (d > 1e-9) this.push('rapid', to, d / RAPID_FEED * 60, RAPID_FEED);
+    const d = this.distance(to), turn = this.turning();
+    if (d > 1e-9 || turn > 1e-9) this.push('rapid', to, Math.max(d / RAPID_FEED * 60, turn / ROTARY_RATE), RAPID_FEED);
   }
+  turning() { return Math.max(Math.abs(this.toA - this.atA), Math.abs(this.toC - this.atC)); }
   rapidZ(z) { this.rapid({ x: this.pos.x, y: this.pos.y, z }); }
   cutZ(z) { this.cut({ x: this.pos.x, y: this.pos.y, z }); }
   rpm(radius) {
@@ -129,7 +136,7 @@ class Interpreter {
 
   cut(to) {
     const d = this.distance(to);
-    if (d < 1e-9) return;
+    if (d < 1e-9 && this.turning() < 1e-9) return;
     if (this.lathe && this.surfaceSpeed && Math.abs(to.x - this.pos.x) > 1.0001 && this.lead <= 0) {
       // The spindle speeds up toward the centre, so time the move in pieces.
       const from = this.pos, n = Math.min(500, Math.ceil(Math.abs(to.x - from.x)));
@@ -154,7 +161,7 @@ class Interpreter {
       const turns = this.rpm((this.pos.x + to.x) / 2);
       rate = this.feed > 0 && turns > 0 ? this.feed * turns : DEFAULT_FEED; // mm/min
     }
-    this.push('cut', to, d / rate * 60, rate);
+    this.push('cut', to, Math.max(d / rate * 60, this.turning() / ROTARY_FEED), rate);
   }
 
   arc(target, p, clockwise) {
@@ -211,6 +218,7 @@ class Interpreter {
   drill(code, p) {
     const name = 'G' + code / 10, U = this.unit;
     if (this.plane !== 170) return this.error('Drilling cycles are only supported in the XY plane (G17)');
+    if (Math.abs(this.atA) > 1e-9) return this.error('Drilling cycles are only simulated with the table level (A0)');
     if (!this.cycle) this.cycle = { initial: this.pos.z };
     const c = this.cycle;
     if ('R' in p) c.r = (this.absolute ? 0 : this.pos.z) + p.R * U;
@@ -349,8 +357,8 @@ class Interpreter {
       this.error('Two motion commands on one line. This line was skipped.');
       return false;
     }
-    for (const axis of ['A', 'B', 'C', 'U', 'V', 'W'])
-      if (axis in p) this.warn(`The ${axis} axis is not simulated (3-axis mill)`, 'axis-' + axis);
+    for (const axis of ['B', 'U', 'V', 'W'])
+      if (axis in p) this.warn(`The ${axis} axis is not simulated`, 'axis-' + axis);
 
     // Modal settings take effect before motion on the same line.
     let machineCoords = false, goHome = false, isDwell = false;
@@ -366,8 +374,10 @@ class Interpreter {
       else if (v === 980) this.retractInitial = true;
       else if (v === 990) this.retractInitial = false;
       else if (v === 40) isDwell = true;
+      else if ((v === 410 || v === 420) && this.five) this.error('G41 and G42 are not simulated on the 5-axis mill', 'five-comp');
       else if (v === 410 || v === 420) this.startComp(v, p);
       else if (v === 400) this.endComp();
+      else if (v === 434) continue; // tool centre point control: how 5-axis moves are read anyway
       else if (v === 280 || v === 300) goHome = true;
       else if (v === 530) machineCoords = true;
       else if (isMotion(v)) {
@@ -394,6 +404,20 @@ class Interpreter {
       if (LETTERS[i] in p) target[i] = p[LETTERS[i]] * this.unit + (machineCoords ? HOME[AXES[i]] : this.absolute ? 0 : this.pos[AXES[i]]);
     const any = target.some(v => v !== null);
 
+    // A and C turn with the move on this line.
+    const relative = !(this.absolute || machineCoords);
+    this.toA = 'A' in p ? p.A + (relative ? this.atA : 0) : this.atA;
+    this.toC = 'C' in p ? p.C + (relative ? this.atC : 0) : this.atC;
+    if (this.toA < -120 || this.toA > 120) {
+      this.error(`A${fmt(this.toA)} is beyond the table's tilt of 120 degrees`);
+      this.toA = this.atA;
+    }
+    const rotates = this.turning() > 1e-9;
+    if (rotates && (this.motion === 20 || this.motion === 30) && any) {
+      this.error('A and C cannot turn during an arc (G2, G3)');
+      this.toA = this.atA; this.toC = this.atC;
+    }
+
     if (isDwell) this.dwell(p.P ?? p.X ?? 0);
     else if (goHome) {
       if (any) {
@@ -406,11 +430,12 @@ class Interpreter {
       const pl = planeOf(this.plane);
       if (machineCoords) this.error('G53 only works with G0 and G1');
       else if (any || pl.i in p || pl.j in p) this.arc(target, p, this.motion === 20);
-    } else if (any) {
+    } else if (any || (rotates && (this.motion === 0 || this.motion === 10))) {
       if (this.motion === 0) this.rapid(this.resolve(target));
       else if (this.motion === 10) this.cut(this.resolve(target));
       else this.error('Axis movement after G80 without a motion command (G0, G1, ...)');
     }
+    this.atA = this.toA; this.atC = this.toC; // also when the line only turned the table in place
     return stop;
   }
 
@@ -598,6 +623,7 @@ class Interpreter {
       this.line = 1;
       if (prog.segments.length) this.report('info', 'No stock size set, so it was guessed from the toolpath. Set it in the Setup tab.');
     }
+    if (this.five) prog.stock.five = true; // after any guess
     prog.problems.sort((a, b) => a.line - b.line);
     prog.duration = this.time;
     compensate(prog, this.comps);
@@ -617,13 +643,18 @@ class Interpreter {
     if (this.lines.length > 1 && this.lines[this.lines.length - 1] === '') this.lines.pop();
     // The machine has to be known before the first move.
     let bar = null;
-    for (const l of this.lines)
-      for (const c of tokenize(l).comments) {
+    for (const l of this.lines) {
+      const tokens = tokenize(l);
+      for (const w of tokens.words) this.five ||= w.letter === 'A' || w.letter === 'C' || (w.letter === 'G' && lround(w.value * 10) === 434);
+      for (const c of tokens.comments) {
         const d = parseDirective(c);
         if (!d) continue;
+        this.five ||= !!d.stock?.five;
         if (d.stock?.bar) bar = d.stock;
         this.lathe ||= d.lathe || !!d.stock?.bar;
       }
+    }
+    this.five &&= !this.lathe;
     if (this.lathe) {
       this.prog.lathe = true;
       this.home = { x: (bar ? bar.diameter : 40) / 2 + 25, y: 0, z: (bar ? bar.face : 0) + 50 };
@@ -680,6 +711,12 @@ function guessStock(prog) {
   k.l = Math.ceil(y1 - k.y + 5);
   k.t = Math.ceil(-z + 5);
   return k;
+}
+
+/** Which way the tool points, seen from the part, at these table angles. */
+export function toolAxis(a, c) {
+  const ra = a * Math.PI / 180, rc = c * Math.PI / 180;
+  return { x: Math.sin(ra) * Math.sin(rc), y: Math.sin(ra) * Math.cos(rc), z: Math.cos(ra) };
 }
 
 /** Interpret a G-code program. Never fails: mistakes end up in `problems`. */
