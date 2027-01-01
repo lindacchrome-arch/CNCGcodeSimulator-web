@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CNC G-code Simulator</title>
+<meta name="description" content="Write G-code and watch it machined on a 3D mill or lathe, in your browser.">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header id="menus">
+  <img src="icon.svg" alt="" width="20" height="20">
+  <strong>CNC G-code Simulator</strong>
+  <nav id="menubar"></nav>
+</header>
+<main id="main">
+  <aside id="files">
+    <div id="project"></div>
+    <div class="row">
+      <button id="newFile">New file</button>
+      <button id="newFolder">New folder</button>
+    </div>
+    <div id="tree"></div>
+    <div class="row">
+      <button id="import">Import...</button>
+      <button id="download">Download</button>
+    </div>
+    <button id="openFolder">Open folder...</button>
+    <input type="file" id="importInput" multiple hidden>
+  </aside>
+  <div class="split" data-split="files"></div>
+  <section id="code">
+    <div class="row toolbar"><button id="addOperation" class="primary" title="Create G-code from a form (Ctrl+Shift+A)">Add operation</button></div>
+    <div id="tabs" class="tabs"></div>
+    <div id="find" class="row" hidden>
+      <input id="findText" placeholder="Find">
+      <input id="replaceText" placeholder="Replace with">
+      <button id="findNext">Next</button>
+      <button id="replaceOne">Replace</button>
+      <button id="replaceAll">All</button>
+      <button id="findClose" title="Close (Esc)">×</button>
+    </div>
+    <div id="editors"><p class="muted" id="empty">Pick a file on the left to edit it,<br>or use Add operation to create a program from a form.</p></div>
+    <div class="split horizontal" data-split="panel"></div>
+    <div id="panel">
+      <div class="tabs">
+        <button class="tab active" id="problemsTab">Problems (0)</button>
+        <button class="tab" id="setupTab">Setup</button>
+      </div>
+      <div id="problems"></div>
+      <div id="setup" hidden></div>
+    </div>
+  </section>
+  <div class="split" data-split="sim"></div>
+  <section id="sim">
+    <div id="simName">No program</div>
+    <div class="row">
+      <label><input type="checkbox" id="path" checked> Toolpath</label>
+      <label><input type="checkbox" id="machine" checked> Machine</label>
+      <label id="cutawayLabel" title="Remove a quarter of the bar to see inside. The cut-away window stays put while the spindle turns." hidden><input type="checkbox" id="cutaway"> Cutaway</label>
+      <label id="tableLabel" title="On: the table slides under the spindle, like a real mill. Off: the part stays still."><input type="checkbox" id="tableMoves" checked> Table moves</label>
+      <span class="gap"></span>
+      <button class="small" data-look="iso">Iso</button>
+      <button class="small" data-look="top">Top</button>
+      <button class="small" data-look="front">Front</button>
+    </div>
+    <div id="view">
+      <canvas id="canvas" aria-label="3D view of the machine"></canvas>
+      <div id="crash" hidden></div>
+    </div>
+    <div id="readout"></div>
+    <input type="range" id="scrub" min="0" max="1" step="any" value="0" aria-label="Position in the program">
+    <div class="row">
+      <button id="start">Start</button>
+      <button id="play" class="primary">Play</button>
+      <button id="step">Step</button>
+      <button id="end">End</button>
+      <label title="Play at a tenth of real speed to watch the tool cut. Other speeds, slower too, are in the Speed list."><input type="checkbox" id="slow"> Slow motion</label>
+      <label>Speed <select id="speed"></select></label>
+      <span class="muted" id="clock">0:00 / 0:00</span>
+    </div>
+  </section>
+</main>
+<div id="tip" hidden></div>
+<div id="toast" hidden></div>
+<dialog id="dialog"></dialog>
+<script type="module" src="js/app/app.js"></script>
+</body>
+</html>
