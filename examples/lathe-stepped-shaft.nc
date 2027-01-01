@@ -1,0 +1,66 @@
+%
+(Stepped shaft: face, turn, round the nose, groove)
+(STOCK BAR D40 L70 F1)
+(TOOL T1 TURN R0.4)
+(TOOL T2 GROOVE W3)
+
+G21 G18 G90 G95
+T0101
+G50 S3000
+G96 S160 M3
+
+(Face)
+G0 X44 Z0
+G1 X-0.8 F0.12
+G0 Z2
+G0 X42
+
+(Rough to 30 and then 20)
+G0 X37
+G1 Z-45 F0.2
+G1 X42
+G0 Z2
+G0 X34
+G1 Z-45
+G1 X42
+G0 Z2
+G0 X30
+G1 Z-45
+G1 X42
+G0 Z2
+G0 X26
+G1 Z-20
+G1 X30
+G0 Z2
+G0 X22
+G1 Z-20
+G1 X30
+G0 Z2
+
+(Finish: rounded nose, shoulder and taper)
+G0 X12 Z1
+G1 Z0 F0.08
+G3 X20 Z-4 R4
+G1 Z-20
+G1 X26
+G1 X30 Z-23
+G1 Z-45
+G1 X40 Z-48
+G1 X42
+G0 X60 Z20
+
+(Groove)
+T0202
+G97 S900
+G0 X34 Z-35
+G1 X24 F0.05
+G0 X34
+G0 Z-37
+G1 X24
+G0 X34
+G0 X60 Z20
+
+M5
+G28
+M30
+%

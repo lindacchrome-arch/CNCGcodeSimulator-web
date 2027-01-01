@@ -1,0 +1,9 @@
+{
+  "name": "cnc-gcode-simulator-web",
+  "private": true,
+  "type": "module",
+  "description": "CNC milling and turning simulator that runs in a web browser",
+  "scripts": {
+    "test": "node --test"
+  }
+}
