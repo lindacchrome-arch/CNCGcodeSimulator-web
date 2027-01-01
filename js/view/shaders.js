@@ -105,6 +105,7 @@ uniform vec3 color;
 uniform vec3 material; // metal, roughness, finishKind
 uniform vec3 centre;
 uniform float turn; // of the spindle, for the marks on the bar
+uniform float unmarked; // 1 leaves the painted stripe off
 out vec4 result;
 void main() {
     vec3 m = normalize(n);
@@ -134,6 +135,7 @@ void main() {
         albedo *= 1.0 + g * 0.45;
         // The stock's colour code, painted along one side and across the end.
         float stripe = 1.0 - smoothstep(0.22, 0.26, abs(atan(bar.z, bar.y) - 1.9));
+        stripe *= 1.0 - unmarked;
         albedo = mix(albedo, vec3(0.75, 0.5, 0.03), stripe * 0.85);
         metal *= 1.0 - stripe * 0.8;
     } else if (kind == 5) {

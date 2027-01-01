@@ -55,6 +55,11 @@
   <div class="split" data-split="sim"></div>
   <section id="sim">
     <div id="simName">No program</div>
+    <div class="tabs">
+      <button class="tab active" id="machineTab">Machine</button>
+      <button class="tab" id="partTab">Finished part</button>
+    </div>
+    <div id="machinePane" class="pane">
     <div class="row">
       <label><input type="checkbox" id="path" checked> Toolpath</label>
       <label><input type="checkbox" id="machine" checked> Machine</label>
@@ -79,6 +84,18 @@
       <label title="Play at a tenth of real speed to watch the tool cut. Other speeds, slower too, are in the Speed list."><input type="checkbox" id="slow"> Slow motion</label>
       <label>Speed <select id="speed"></select></label>
       <span class="muted" id="clock">0:00 / 0:00</span>
+    </div>
+    </div>
+    <div id="partPane" class="pane" hidden>
+      <div class="row">
+        <label id="partCutawayLabel" hidden><input type="checkbox" id="partCutaway"> Cutaway</label>
+        <span class="gap"></span>
+        <button class="small" data-look="iso">Iso</button>
+        <button class="small" data-look="top">Top</button>
+        <button class="small" data-look="front">Front</button>
+      </div>
+      <div class="muted" id="partNote"></div>
+      <div class="view"><canvas id="partCanvas" aria-label="3D view of the finished part"></canvas></div>
     </div>
   </section>
 </main>

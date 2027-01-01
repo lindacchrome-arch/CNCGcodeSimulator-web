@@ -5,6 +5,7 @@ import { Simulation } from '../engine/simulation.js';
 import { fmt, newStock, newTool, defaultAngle, hasTip, isThreadTool, stockEdit, toolEdit } from '../engine/directives.js';
 import { OPERATIONS, defaults, millCut, latheCut, buildOperation, buildProgram, OperationError } from '../engine/operations.js';
 import { MachineView } from '../view/machine-view.js';
+import { StockMap, EJECT_SECONDS } from '../engine/simulation.js';
 import { Editor } from './editor.js';
 import { BrowserStore, FolderStore, parentOf, nameOf, join, within, isGcodeName, validName } from './store.js';
 
@@ -240,6 +241,8 @@ function forget(doc) {
     job++;
     playing = false;
     if (view) view.sim = null;
+    finishedStock = null;
+    partStale = true;
     needsDraw = true;
     renderSimName();
     renderProblems();
@@ -326,6 +329,8 @@ function updateSimulation() {
   program = parseProgram(d.editor.text);
   sim = new Simulation(program);
   view?.setSimulation(sim);
+  finishedStock = null;
+  partStale = true;
   d.lathe = d.editor.lathe = program.lathe;
   problems = [...program.problems];
   checking = true;
@@ -345,6 +350,8 @@ function analyseInBackground() {
   worker.onmessage = ({ data }) => {
     if (data.id !== job || !sim) return;
     sim.frames = data.result.frames;
+    finishedStock = data.result.finished;
+    partStale = true;
     const order = { error: 0, warning: 1, info: 2 };
     problems = problems.concat(data.result.problems).sort((a, b) => a.line - b.line || order[a.severity] - order[b.severity]);
     checking = false;
@@ -426,6 +433,40 @@ function renderStatus(state) {
   }
 }
 
+// The part as the whole program leaves it, by itself.
+let partView = null, partShown = false, partStale = true, finishedStock = null;
+function showPane(part) {
+  partShown = part;
+  $('partPane').hidden = !part;
+  $('machinePane').hidden = part;
+  $('partTab').classList.toggle('active', part);
+  $('machineTab').classList.toggle('active', !part);
+  if (part && !partView) {
+    try {
+      partView = new MachineView($('partCanvas'));
+      controls($('partCanvas'), () => partView);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+  needsDraw = true;
+}
+
+function drawPartView() {
+  const ready = !!(program && finishedStock);
+  if (ready && partStale) {
+    const map = new StockMap(program.stock, 500);
+    map.heights.set(finishedStock);
+    partView?.showPart(map);
+    partStale = false;
+  }
+  $('partNote').textContent = !program ? 'Open a G-code program to see its part.' : ready ? 'Drag to turn it over, right-drag to slide, scroll to zoom.' : 'Working out the finished part...';
+  $('partCutawayLabel').hidden = !program?.lathe;
+  $('partCanvas').style.visibility = ready ? 'visible' : 'hidden';
+  if (ready) partView?.render({ cutaway: $('partCutaway').checked, spin: 0, playing: false, dt: 0, finished: -1 });
+}
+
+let endedFor = -1; // lathe: seconds since the program ran to its end, or -1
 let last = performance.now(), drawnSize = '';
 function frame(now) {
   requestAnimationFrame(frame);
@@ -440,8 +481,14 @@ function frame(now) {
     if (sim.time >= sim.duration) playing = false;
     needsDraw = true;
   }
+  // At the end of a lathe program the finished part comes off the chuck.
+  const ended = sim && program.lathe && sim.duration > 0 && sim.time >= sim.duration;
+  const before = endedFor;
+  endedFor = !ended ? -1 : endedFor < 0 ? 0 : Math.min(endedFor + dt, EJECT_SECONDS);
+  if (endedFor !== before) needsDraw = true;
+  options.finished = endedFor;
   refreshMarkers();
-  const canvas = $('canvas');
+  const canvas = $(partShown ? 'partCanvas' : 'canvas');
   const size = canvas.clientWidth + 'x' + canvas.clientHeight + 'x' + window.devicePixelRatio;
   if (size !== drawnSize || view?.chipsFlying) needsDraw = true;
   if (!needsDraw || document.hidden) return;
@@ -449,6 +496,7 @@ function frame(now) {
   drawnSize = size;
   options.playing = playing;
   options.dt = dt;
+  if (partShown) return drawPartView();
   const state = view ? view.render(options) : sim?.state();
   renderStatus(state);
 }
@@ -667,7 +715,7 @@ function replaceAll() {
 // ---- menus, shortcuts and layout ------------------------------------------
 
 const edit = command => { active?.editor.area.focus(); document.execCommand(command); };
-const look = preset => { view?.look(preset); needsDraw = true; };
+const look = preset => { (partShown ? partView : view)?.look(preset); needsDraw = true; };
 const MENUS = [
   ['File', [['New file...', newFile], ['New folder...', newFolder], ['Open folder...', openFolder, '', () => !!window.showDirectoryPicker],
     ['Import...', () => $('importInput').click()], ['Download', download], null,
@@ -765,8 +813,7 @@ function setUpSplitters() {
 }
 
 // Drag to turn, right or middle drag (or two fingers) to slide, wheel to zoom.
-function setUpView() {
-  const canvas = $('canvas');
+function controls(canvas, which) {
   const pointers = new Map();
   canvas.addEventListener('pointerdown', e => {
     canvas.setPointerCapture(e.pointerId);
@@ -777,22 +824,22 @@ function setUpView() {
   canvas.addEventListener('pointercancel', up);
   canvas.addEventListener('pointermove', e => {
     const p = pointers.get(e.pointerId);
-    if (!p || !view) return;
+    if (!p || !which()) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     if (pointers.size === 2) {
       const other = [...pointers.entries()].find(([id]) => id !== e.pointerId)[1];
       const before = Math.hypot(p.x - other.x, p.y - other.y), after = Math.hypot(e.clientX - other.x, e.clientY - other.y);
-      if (before > 0 && after > 0) view.zoom(Math.log(after / before) / -Math.log(0.88));
-      view.pan(dx / 2, dy / 2, canvas.clientHeight);
-    } else if (p.pan) view.pan(dx, dy, canvas.clientHeight);
-    else view.orbit(dx, dy);
+      if (before > 0 && after > 0) which().zoom(Math.log(after / before) / -Math.log(0.88));
+      which().pan(dx / 2, dy / 2, canvas.clientHeight);
+    } else if (p.pan) which().pan(dx, dy, canvas.clientHeight);
+    else which().orbit(dx, dy);
     p.x = e.clientX;
     p.y = e.clientY;
     needsDraw = true;
   });
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
-    view?.zoom(-Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY) / 100, 3));
+    which()?.zoom(-Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY) / 100, 3));
     needsDraw = true;
   }, { passive: false });
   canvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -806,7 +853,7 @@ function saveSettings() {
 async function start() {
   setUpMenus();
   setUpSplitters();
-  setUpView();
+  controls($('canvas'), () => view);
   try {
     view = new MachineView($('canvas'));
   } catch (error) {
@@ -838,6 +885,9 @@ async function start() {
     $(id).checked = options[id];
     $(id).onchange = e => { options[id] = e.target.checked; needsDraw = true; saveSettings(); };
   }
+  $('machineTab').onclick = () => showPane(false);
+  $('partTab').onclick = () => showPane(true);
+  $('partCutaway').onchange = () => { needsDraw = true; };
   for (const button of document.querySelectorAll('[data-look]')) button.onclick = () => look(button.dataset.look);
   for (const [tab, box] of [['problemsTab', 'problems'], ['setupTab', 'setup']])
     $(tab).onclick = () => {

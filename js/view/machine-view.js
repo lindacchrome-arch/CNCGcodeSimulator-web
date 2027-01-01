@@ -2,7 +2,7 @@
 import * as S from './shaders.js';
 import { compile, Builder, upload, release, sub, cross, normalise, place, spun, viewRows, multiply } from './gl.js';
 import { newTool, sameShape, isThreadTool } from '../engine/directives.js';
-import { latheProfile, latheReach, INSERT_LENGTH } from '../engine/simulation.js';
+import { latheProfile, latheReach, INSERT_LENGTH, finishedPart, ejection } from '../engine/simulation.js';
 
 const PI = Math.PI, SHADOW_SIZE = 2048;
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
@@ -76,6 +76,26 @@ export class MachineView {
   barMiddle() { return (this.stock.face - this.stock.length) / 2; }
 
   /** Rebuild for a new program. Keeps the camera when the stock is unchanged. */
+  /** Show only the finished part, for looking around. */
+  showPart(map) {
+    const first = !this.sim && !this.shown, previous = JSON.stringify(this.stock);
+    this.stock = map.stock;
+    this.shown = map;
+    if (map.stock.bar) {
+      this.barStale = true;
+      this.measurePart(map);
+    } else {
+      this.buildStock(map);
+    }
+    if (first || previous !== JSON.stringify(map.stock)) this.look('iso');
+  }
+
+  measurePart(map) {
+    this.part = finishedPart(map);
+    this.partRadius = 0;
+    for (let i = this.part.from; i < this.part.to; i++) this.partRadius = Math.max(this.partRadius, map.heights[i]);
+  }
+
   setSimulation(sim) {
     const previous = this.stock;
     this.sim = sim;
@@ -92,6 +112,15 @@ export class MachineView {
   look(preset) {
     const stock = this.stock;
     if (!stock) return;
+    if (this.shown) { // fill the picture with the part
+      const length = stock.bar ? (this.part.to - this.part.from) * this.shown.dx : 0;
+      const size = stock.bar ? Math.max(length, this.partRadius * 2) : Math.max(stock.w, stock.l, stock.t);
+      this.distance = Math.max(size * 2.3, 20);
+      this.yaw = preset === 'iso' ? 0.6 : 0;
+      this.pitch = preset === 'iso' ? 0.5 : preset === 'top' ? 1.5699 : 0;
+      this.target = [0, 0, 0];
+      return;
+    }
     if (stock.bar) {
       const size = Math.max(stock.length + stock.face, stock.diameter * 1.6, 60);
       this.distance = size * 4.3;
@@ -108,7 +137,7 @@ export class MachineView {
   }
   orbit(dx, dy) {
     this.yaw -= dx * 0.008;
-    this.pitch = clamp(this.pitch + dy * 0.008, -0.1, 1.5699);
+    this.pitch = clamp(this.pitch + dy * 0.008, this.shown ? -1.5699 : -0.1, 1.5699);
   }
   pan(dx, dy, viewHeight) {
     const k = this.distance * 0.62 / Math.max(viewHeight, 1);
@@ -118,7 +147,7 @@ export class MachineView {
     this.target[1] += (-dx * sy + dy * cy * sp) * k;
     this.target[2] += dy * cp * k;
   }
-  zoom(steps) { this.distance = clamp(this.distance * 0.88 ** steps, 20, 20000); }
+  zoom(steps) { this.distance = clamp(this.distance * 0.88 ** steps, this.shown ? 8 : 20, 20000); }
 
   // ---- shapes ------------------------------------------------------------------
 
@@ -316,6 +345,17 @@ export class MachineView {
     wall(ny, false, 0);
     wall(ny, false, nx - 1);
     this.meshes.stock = upload(gl, v);
+    if (this.shown) { // the part view can be turned over
+      release(gl, this.meshes.underside);
+      const below = new Builder();
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) below.push(stock.x + edge(i, nx) * stock.w, stock.y + edge(j, ny) * stock.l, 1, i, j, 0);
+      for (let j = 0; j < ny - 1; j++)
+        for (let i = 0; i < nx - 1; i++) {
+          const a = j * nx + i;
+          below.index.push(a, a + 1, a + nx, a + 1, a + nx + 1, a + nx);
+        }
+      this.meshes.underside = upload(gl, below);
+    }
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.heights);
@@ -396,9 +436,13 @@ export class MachineView {
 
   // ---- lathe shapes ------------------------------------------------------------
 
-  buildBar(map, cutaway) {
+  buildBar(map, cutaway, first, last, names) {
     const gl = this.gl, stock = this.stock;
-    for (const name of ['rawBar', 'cutBar', 'sectionBar']) release(gl, this.meshes[name]);
+    for (const name of names) {
+      release(gl, this.meshes[name]);
+      this.meshes[name] = null;
+    }
+    if (last - first < 2) return;
     const SIDES = 96, n = map.nx;
     const z0 = -stock.length, mid = this.barMiddle(), rawOuter = stock.diameter / 2, rawInner = stock.bore / 2;
     const outer = map.heights.subarray(0, n), inner = map.heights.subarray(n, 2 * n), lead = map.heights.subarray(2 * n);
@@ -421,25 +465,25 @@ export class MachineView {
         v.quad(first);
       }
     };
-    const at = i => i <= 0 ? z0 : i >= n - 1 ? stock.face : z0 + (i + 0.5) * map.dx;
+    const at = i => i <= first ? z0 + first * map.dx : i >= last - 1 ? (last === n ? stock.face : z0 + last * map.dx) : z0 + (i + 0.5) * map.dx;
     const surface = (r, rawRadius, out) => {
       // A threaded surface is a helix: at each angle the profile is shifted along by
       // that share of the pitch. It needs a full grid instead of rings.
-      const slices = [0];
+      const slices = [first];
       let threaded = false;
-      for (let i = 1; i < n - 1; i++) {
+      for (let i = first + 1; i < last - 1; i++) {
         const on = lead[i] > 0 || lead[i - 1] > 0 || lead[i + 1] > 0;
         threaded ||= lead[i] > 0;
         if (on || r[i] !== r[i - 1] || r[i] !== r[i + 1]) slices.push(i);
       }
-      slices.push(n - 1);
+      slices.push(last - 1);
       if (threaded) {
         const rows = slices.length, grid = new Float64Array(rows * (SIDES + 1));
         for (let k = 0; k <= SIDES; k++) {
           const turn = ((from + sweep * k / SIDES) / (2 * PI)) % 1;
           for (let s = 0; s < rows; s++) {
             const i = slices[s];
-            const j = lead[i] > 0 ? clamp(i + Math.round(turn * lead[i] / map.dx), 0, n - 1) : i;
+            const j = lead[i] > 0 ? clamp(i + Math.round(turn * lead[i] / map.dx), first, last - 1) : i;
             grid[s * (SIDES + 1) + k] = lead[j] > 0 ? r[j] : r[i];
           }
         }
@@ -465,9 +509,9 @@ export class MachineView {
           }
         return;
       }
-      const line = [[at(0), r[0]]];
-      for (let i = 1; i < n; i++) {
-        if (i < n - 1 && r[i] === r[i - 1] && r[i] === r[i + 1]) continue; // same radius: extend the run
+      const line = [[at(first), r[first]]];
+      for (let i = first + 1; i < last; i++) {
+        if (i < last - 1 && r[i] === r[i - 1] && r[i] === r[i + 1]) continue; // same radius: extend the run
         line.push([at(i), r[i]]);
       }
       const normal = []; // of each piece
@@ -490,16 +534,16 @@ export class MachineView {
     surface(outer, rawOuter, 1);
     surface(inner, rawInner, -1);
     // End faces. The front one counts as cut once a facing pass has moved it.
-    band(z0, inner[0], z0, Math.max(outer[0], inner[0]), [-1, 0], [-1, 0], true);
-    band(stock.face, Math.max(outer[n - 1], inner[n - 1]), stock.face, inner[n - 1], [1, 0], [1, 0], true);
+    band(at(first), inner[first], at(first), Math.max(outer[first], inner[first]), [-1, 0], [-1, 0], true);
+    band(at(last - 1), Math.max(outer[last - 1], inner[last - 1]), at(last - 1), inner[last - 1], [1, 0], [1, 0], true);
 
     if (cutaway) // the two flat faces of the removed quarter
       for (const a of [PI / 2, PI]) {
         const c = Math.cos(a), s = Math.sin(a);
         const ny = a < 2 ? -1 : 0, nz = a < 2 ? 0 : 1;
-        let start = 0;
-        for (let i = 1; i < n; i++) {
-          if (i < n - 1 && outer[i] === outer[i - 1] && outer[i] === outer[i + 1] && inner[i] === inner[i - 1] && inner[i] === inner[i + 1]) continue;
+        let start = first;
+        for (let i = first + 1; i < last; i++) {
+          if (i < last - 1 && outer[i] === outer[i - 1] && outer[i] === outer[i + 1] && inner[i] === inner[i - 1] && inner[i] === inner[i + 1]) continue;
           const first = section.count;
           for (const k of [start, i])
             for (const r of [inner[k], Math.max(outer[k], inner[k])]) section.push(at(k) - mid, r * c, r * s, 0, ny, nz);
@@ -507,9 +551,7 @@ export class MachineView {
           start = i;
         }
       }
-    this.meshes.rawBar = upload(gl, raw);
-    this.meshes.cutBar = upload(gl, cut);
-    this.meshes.sectionBar = upload(gl, section);
+    [raw, cut, section].forEach((b, i) => { this.meshes[names[i]] = upload(gl, b); });
   }
 
   // The cutting part and its shank, with the tip at the origin. Drawn in the X-Z
@@ -679,6 +721,11 @@ export class MachineView {
     this.draw(meshes.rawBar, place(0, 0, 0, turned3d), rawMetal);
     this.draw(meshes.cutBar, place(0, 0, 0, turned3d), cutMetal);
     this.draw(meshes.sectionBar, place(0, 0, 0), sectionMetal);
+    const grip = Math.max(radius + 18, 34); // outer radius of the chuck
+    const off = this.barSplit ? ejection(options.finished, this.part.held > 0, grip + 14 - this.partRadius) : { open: 0, out: 0, drop: 0 };
+    this.draw(meshes.looseRaw, place(off.out, 0, -off.drop, turned3d), rawMetal);
+    this.draw(meshes.looseCut, place(off.out, 0, -off.drop, turned3d), cutMetal);
+    this.draw(meshes.looseSection, place(off.out, 0, -off.drop), sectionMetal);
 
     const t = this.toolShape;
     const tip = [state.pos.z - mid, 0, state.pos.x];
@@ -694,7 +741,7 @@ export class MachineView {
       const a = (90 + 120 * k) * PI / 180 + options.spin;
       const part = (x, r, size, material, round) =>
         this.draw(this.block(size, round), place(chuckFace + x, r * Math.cos(a), r * Math.sin(a), a), material);
-      const inner = Math.max(radius, 2), slide = chuck - inner - 2;
+      const inner = Math.max(radius, 2) + off.open, slide = chuck - inner - 2;
       part(-5.6, inner + slide / 2, [4, slide, 13], jaw, 0.8);                      // slide
       part(-0.8, inner + 4.5, [13.6, 9, 11], jaw, 1);                               // gripping step
       part(-3.2, inner + 11, [8.8, 5, 11], jaw, 0.8);                               // back step
@@ -746,8 +793,36 @@ export class MachineView {
     for (const z of [-14, 8]) this.box([post[0], back - 2, hub + z - 4], [60, 4, 5], latheGround, 1);
   }
 
+  // The mill's stock, drawn from the height texture.
+  drawStock(offset) {
+    const gl = this.gl, program = this.depthPass ? this.stockDepth : this.stockShader;
+    gl.useProgram(program);
+    gl.uniform3f(program.at('offset'), ...offset);
+    gl.uniform1f(program.at('bottom'), -this.stock.t);
+    gl.uniform1i(program.at('heights'), 0);
+    if (!this.depthPass) gl.uniform3f(program.at('cellSize'), this.cellX, this.cellY, 1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.heights);
+    for (const mesh of this.shown ? [this.meshes.stock, this.meshes.underside] : [this.meshes.stock]) {
+      gl.bindVertexArray(mesh.vao);
+      gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
+    }
+  }
+
+  // The finished part by itself, centred on the origin.
+  drawPart(options) {
+    const stock = this.stock, map = this.shown;
+    if (!stock.bar) return this.drawStock([-(stock.x + stock.w / 2), -(stock.y + stock.l / 2), stock.t / 2]);
+    const from = -stock.length + this.part.from * map.dx, to = this.part.to === map.nx ? stock.face : -stock.length + this.part.to * map.dx;
+    const x = this.barMiddle() - (from + to) / 2;
+    this.draw(this.meshes.looseRaw, place(x, 0, 0), rawMetal);
+    this.draw(this.meshes.looseCut, place(x, 0, 0), cutMetal);
+    if (options.cutaway) this.draw(this.meshes.looseSection, place(x, 0, 0), sectionMetal);
+  }
+
   drawScene(state, options) {
-    const stock = this.stock, gl = this.gl;
+    if (this.shown) return this.drawPart(options);
+    const stock = this.stock;
     if (stock.bar) {
       this.drawLathe(state, options);
       this.drawChips();
@@ -755,19 +830,8 @@ export class MachineView {
     }
     this.drawMill(state, options);
     this.drawChips();
-
-    const program = this.depthPass ? this.stockDepth : this.stockShader;
-    gl.useProgram(program);
     const cx = stock.x + stock.w / 2, cy = stock.y + stock.l / 2;
-    const work = options.tableMoves ? [-state.pos.x, -state.pos.y, 0] : [-cx, -cy, 0];
-    gl.uniform3f(program.at('offset'), work[0], work[1], 0);
-    gl.uniform1f(program.at('bottom'), -stock.t);
-    gl.uniform1i(program.at('heights'), 0);
-    if (!this.depthPass) gl.uniform3f(program.at('cellSize'), this.cellX, this.cellY, 1);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.heights);
-    gl.bindVertexArray(this.meshes.stock.vao);
-    gl.drawElements(gl.TRIANGLES, this.meshes.stock.count, gl.UNSIGNED_INT, 0);
+    this.drawStock(options.tableMoves ? [-state.pos.x, -state.pos.y, 0] : [-cx, -cy, 0]);
   }
 
   /** Draw a picture. options: { path, machine, tableMoves, cutaway, spin, playing, dt } */
@@ -781,7 +845,14 @@ export class MachineView {
 
     const sim = this.sim;
     let state, eye, viewProjection, lightMatrix;
-    if (sim) {
+    if (sim || this.shown) {
+      if (this.shown) {
+        if (this.stock.bar && (this.barStale || this.barCutaway !== options.cutaway)) {
+          this.buildBar(this.shown, options.cutaway, this.part.from, this.part.to, ['looseRaw', 'looseCut', 'looseSection']);
+          this.barCutaway = options.cutaway;
+          this.barStale = false;
+        }
+      } else {
       state = sim.state();
       const stock = this.stock, lathe = stock.bar;
       if (!lathe) this.buildTool(state.tool);
@@ -795,8 +866,13 @@ export class MachineView {
       }
       const changed = sim.takeChanged();
       this.moveChips(state, options, changed);
-      if (lathe && (this.barStale || changed || this.barCutaway !== options.cutaway)) {
-        this.buildBar(sim.map, options.cutaway);
+      const split = options.finished >= 0;
+      if (lathe && (this.barStale || changed || this.barCutaway !== options.cutaway || this.barSplit !== split)) {
+        const map = sim.map;
+        this.measurePart(map);
+        this.buildBar(map, options.cutaway, 0, split ? this.part.held : map.nx, ['rawBar', 'cutBar', 'sectionBar']);
+        this.buildBar(map, options.cutaway, split ? this.part.from : 0, split ? this.part.to : 0, ['looseRaw', 'looseCut', 'looseSection']);
+        this.barSplit = split;
         this.barCutaway = options.cutaway;
         this.barStale = false;
       }
@@ -805,6 +881,8 @@ export class MachineView {
         gl.bindTexture(gl.TEXTURE_2D, this.heights);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, sim.map.nx, sim.map.ny, gl.RED, gl.FLOAT, sim.map.heights);
       }
+      }
+      const stock = this.stock, lathe = stock.bar;
 
       // Camera looking at `target`, Z up.
       const { yaw, pitch, distance, target } = this;
@@ -853,7 +931,7 @@ export class MachineView {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.DEPTH_TEST);
 
-    if (sim) {
+    if (sim || this.shown) {
       const stock = this.stock;
       for (const p of [this.solid, this.stockShader, this.lineShader]) {
         gl.useProgram(p);
@@ -870,8 +948,9 @@ export class MachineView {
       const lathe = stock.bar;
       gl.useProgram(this.solid); // marks on the bar turn with it
       gl.uniform1f(this.solid.at('turn'), options.cutaway ? options.spin : 0);
+      gl.uniform1f(this.solid.at('unmarked'), this.shown ? 1 : 0);
       this.drawScene(state, options);
-      if (options.machine) { // the shop floor
+      if (options.machine && !this.shown) { // the shop floor
         const z = lathe ? -Math.max(stock.diameter / 2 + 18, 34) - 104 : -stock.t - 130;
         const radius = Math.max(stock.w * 6, stock.length * 6, stock.diameter * 8, 1100);
         gl.useProgram(this.solid);
@@ -879,7 +958,7 @@ export class MachineView {
         this.box([0, 0, z - 1], [radius * 2, radius * 2, 2], floorPaint, 0);
       }
 
-      if (options.path) {
+      if (options.path && !this.shown) {
         const cx = stock.x + stock.w / 2, cy = stock.y + stock.l / 2;
         const work = lathe ? [0, 0, 0] : options.tableMoves ? [-state.pos.x, -state.pos.y, 0] : [-cx, -cy, 0];
         gl.enable(gl.BLEND);

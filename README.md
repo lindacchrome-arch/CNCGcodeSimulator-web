@@ -16,6 +16,7 @@ Nothing to install and no account. It needs a browser with WebGL 2, which any cu
 - **Crash checks:** rapids through the stock, rubbing holders, the table and the chuck.
 - **Add operation:** fill in a form and get G-code for facing, pockets, outlines, holes, turning, grooving, threading and more.
 - **Editor:** coloured G-code, problems marked on their lines, help when you hover over a code (Ctrl+Space lists them), find and replace.
+- **Finished part:** a tab showing the part by itself, to turn and zoom. At the end of a lathe program it also drops off the chuck.
 - **Playback:** play, step, scrub, run to the cursor, and slow motion.
 
 ## Your files
