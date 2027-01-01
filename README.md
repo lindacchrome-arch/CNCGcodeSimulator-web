@@ -17,6 +17,7 @@ Nothing to install and no account. It needs a browser with WebGL 2, which any cu
 - **Add operation:** fill in a form and get G-code for facing, pockets, outlines, holes, turning, grooving, threading and more.
 - **Editor:** coloured G-code, problems marked on their lines, help when you hover over a code (Ctrl+Space lists them), find and replace.
 - **Finished part:** a tab showing the part by itself, to turn and zoom. At the end of a lathe program it also drops off the chuck.
+- **Backgrounds:** View menu: a plain backdrop, or an industrial plant, machine shop or production hall.
 - **Playback:** play, step, scrub, run to the cursor, and slow motion.
 
 ## Your files

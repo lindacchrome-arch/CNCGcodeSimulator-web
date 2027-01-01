@@ -255,6 +255,136 @@ uniform vec4 color;
 out vec4 result;
 void main() { result = color; }`;
 
+export const PANO_FRAGMENT = HEAD + `
+// A shop floor painted round the viewer: across is the bearing, up is the angle
+// above the horizon from -50 to 50 degrees. Nothing here is modelled in 3D.
+in vec2 uv;
+uniform int shop; // 1 industrial plant, 2 machine shop, 3 production hall
+out vec4 result;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+// 1 inside the stripe of half width w about 0.
+float stripe(float x, float w) { return 1.0 - smoothstep(w - 0.015, w + 0.015, abs(x)); }
+
+void main() {
+    float az = uv.x * 6.2831853, el = (uv.y - 0.5) * 1.7453293;
+    vec2 d = vec2(cos(az), sin(az));
+    float t = tan(el);
+    // Distance to the walls, how high they go, and the eye's height, all in metres.
+    float reach = shop == 1 ? 34.0 : shop == 2 ? 9.0 : 22.0;
+    float roof = shop == 1 ? 13.0 : shop == 2 ? 4.2 : 7.0;
+    float eyeHeight = 1.8;
+    float onFloor = t < 0.0 ? eyeHeight / -t : 1e9, onRoof = t > 0.0 ? (roof - eyeHeight) / t : 1e9;
+    float far = min(reach, min(onFloor, onRoof));
+    vec2 at = d * far;               // metres across the room
+    float h = eyeHeight + far * t;   // and up it
+    float along = az * reach;        // metres along the wall
+    vec3 c;
+    if (onFloor < reach) {
+        float grit = noise(at * 3.0) * 0.5 + noise(at * 0.7);
+        c = (shop == 3 ? vec3(0.36, 0.40, 0.40) : vec3(0.30, 0.29, 0.27)) * (0.82 + grit * 0.22);
+        vec3 paintColor = shop == 3 ? vec3(0.20, 0.45, 0.30) : vec3(0.75, 0.58, 0.08);
+        float aisle = shop == 2 ? 2.6 : 5.0;
+        c = mix(c, paintColor, stripe(abs(at.y) - aisle, 0.09) * 0.9);
+        if (shop != 2) c *= 1.0 - 0.18 * max(stripe(fract(at.x / 6.0) - 0.5, 0.01), stripe(fract(at.y / 6.0) - 0.5, 0.01));
+        // Light pools under the lamps.
+        c *= 0.85 + 0.35 * exp(-2.5 * dot(fract(at / 7.0) - 0.5, fract(at / 7.0) - 0.5) * 6.0);
+    } else if (onRoof < reach) {
+        c = shop == 3 ? vec3(0.55, 0.57, 0.58) : vec3(0.10, 0.11, 0.12);
+        if (shop == 1) { // trusses
+            float beam = max(stripe(fract(at.x / 7.0) - 0.5, 0.025), stripe(fract(at.y / 7.0) - 0.5, 0.012));
+            c = mix(c, vec3(0.22, 0.23, 0.24), beam);
+        }
+        vec2 cell = fract(at / (shop == 2 ? 2.6 : 7.0)) - 0.5;
+        float lamp = shop == 1 ? 1.0 - smoothstep(0.05, 0.075, length(cell))
+                   : shop == 2 ? stripe(cell.x, 0.05) * stripe(cell.y, 0.3) : stripe(cell.x, 0.04) * stripe(cell.y, 0.46);
+        c = mix(c, vec3(1.6, 1.55, 1.4), lamp);
+    } else if (shop == 1) { // steel-clad wall, high windows, columns and a crane rail
+        c = vec3(0.24, 0.27, 0.29) * (0.92 + 0.08 * stripe(fract(along * 1.6) - 0.5, 0.2) + noise(vec2(along, h) * 2.0) * 0.06);
+        if (h < 2.6) c = vec3(0.30, 0.31, 0.30) * (0.9 + noise(vec2(along, h) * 5.0) * 0.15);
+        float pane = stripe(fract(along / 5.2) - 0.5, 0.36) * stripe(h - 8.3, 1.4);
+        float bars = 1.0 - max(stripe(fract(along / 1.3) - 0.5, 0.025), stripe(fract(h / 0.9) - 0.5, 0.03));
+        c = mix(c, mix(vec3(0.55, 0.68, 0.80), vec3(0.95, 0.97, 1.0), (h - 6.9) / 2.8) * bars, pane);
+        float column = stripe(fract(along / 10.4) - 0.5, 0.035);
+        c = mix(c, vec3(0.42, 0.30, 0.10) * (0.8 + 0.4 * stripe(fract(along * 2.9) - 0.5, 0.2)), column);
+        c = mix(c, vec3(0.80, 0.60, 0.06), stripe(h - 5.9, 0.28));              // crane beam
+        c = mix(c, vec3(0.12), stripe(h - 5.5, 0.06));
+        c = mix(c, vec3(0.45, 0.12, 0.08), stripe(h - 3.4, 0.07));              // pipe runs
+        c = mix(c, vec3(0.20, 0.34, 0.45), stripe(h - 3.1, 0.09));
+    } else if (shop == 2) { // painted block wall, windows, pegboard
+        vec2 brick = vec2(along / 0.5 + 0.5 * floor(h / 0.25), h / 0.25);
+        c = vec3(0.52, 0.50, 0.44) * (0.9 + hash(floor(brick)) * 0.08);
+        c *= 1.0 - 0.18 * max(stripe(fract(brick.x) - 0.5, 0.48) < 0.5 ? 1.0 : 0.0, stripe(fract(brick.y) - 0.5, 0.45) < 0.5 ? 1.0 : 0.0);
+        if (h < 1.2) c *= vec3(0.55, 0.65, 0.70);
+        float bay = floor(along / 3.6), x = fract(along / 3.6) - 0.5;
+        if (mod(bay, 3.0) == 0.0) { // window
+            float pane = stripe(x, 0.34) * stripe(h - 2.5, 0.75);
+            c = mix(c, vec3(0.62, 0.74, 0.86) * (1.0 - stripe(fract(x * 4.5) - 0.5, 0.04) * 0.7), pane);
+        } else if (mod(bay, 3.0) == 1.0) { // tool board
+            float board = stripe(x, 0.36) * stripe(h - 2.2, 0.65);
+            vec2 peg = vec2(along * 5.0, h * 2.6);
+            float tool = step(0.55, hash(floor(peg))) * stripe(fract(peg.x) - 0.5, 0.16) * stripe(fract(peg.y) - 0.5, 0.38);
+            c = mix(c, mix(vec3(0.36, 0.24, 0.13), vec3(0.08, 0.09, 0.10), tool), board);
+        }
+    } else { // clean white wall with a glazed office strip
+        c = vec3(0.70, 0.72, 0.72) * (0.96 + noise(vec2(along, h)) * 0.06);
+        c *= 1.0 - 0.14 * stripe(fract(along / 2.4) - 0.5, 0.008);
+        float glass = stripe(h - 4.4, 0.8);
+        c = mix(c, vec3(0.20, 0.30, 0.38) * (1.0 + 0.7 * step(0.6, hash(vec2(floor(along / 1.6), 3.0)))), glass * (1.0 - stripe(fract(along / 1.6) - 0.5, 0.02)));
+        c = mix(c, vec3(0.20, 0.45, 0.30), stripe(h - 0.12, 0.12));
+    }
+
+    // Machines, benches and racks standing in front of the walls.
+    for (int row = 0; row < 2; row++) {
+        float r = reach * (row == 0 ? 0.82 : 0.58), w = shop == 2 ? 2.4 : 5.0;
+        if (shop == 2 && row == 1) continue;
+        float s = az * r / w, k = floor(s), x = fract(s) - 0.5;
+        vec2 id = vec2(k, float(row) * 17.0 + float(shop));
+        if (hash(id) < (row == 0 ? 0.28 : 0.6)) continue;
+        float y = eyeHeight + r * t;
+        if (r > onFloor || y < 0.0) continue; // the floor in front of it
+        float half_ = 0.24 + 0.18 * hash(id + 3.0);
+        float top = (shop == 2 ? 1.0 : 1.7) + hash(id + 7.0) * (shop == 2 ? 0.9 : 1.1);
+        if (abs(x) > half_ || y > top) continue;
+        vec3 body = shop == 3 ? vec3(0.80, 0.82, 0.83) : shop == 2 ? (hash(id + 1.0) > 0.5 ? vec3(0.45, 0.08, 0.06) : vec3(0.22, 0.30, 0.34))
+                  : (hash(id + 1.0) > 0.5 ? vec3(0.17, 0.33, 0.30) : vec3(0.44, 0.45, 0.43));
+        c = body * (0.75 + 0.3 * smoothstep(0.0, top, y)) * (x < 0.0 ? 1.0 : 0.86);
+        if (shop == 2) { // drawers
+            c *= 1.0 - 0.45 * stripe(fract(y * 4.5) - 0.5, 0.06);
+        } else { // a guard window, a panel and a lamp
+            if (abs(x + 0.06) < half_ * 0.55 && abs(y - top * 0.62) < top * 0.17) c = vec3(0.06, 0.09, 0.11) + 0.12 * stripe(x + y * 0.25 - 0.1, 0.03);
+            if (abs(x - half_ * 0.72) < 0.035 && abs(y - top * 0.6) < 0.22) c = vec3(0.07);
+            if (abs(x - half_ * 0.72) < 0.012 && abs(y - top - 0.12) < 0.1) c = vec3(0.2, 1.3, 0.4);
+        }
+        if (y < 0.18) c *= 0.4;
+        far = r;
+    }
+
+    // Haze with distance, and kept dim so that the machine stands out.
+    vec3 haze = shop == 3 ? vec3(0.62, 0.66, 0.68) : vec3(0.26, 0.28, 0.31);
+    c = mix(c, haze, clamp(far / 110.0, 0.0, 0.4));
+    result = vec4(c * 0.68, 1.0);
+}
+`;
+
+export const SHOP_FRAGMENT = HEAD + `
+in vec2 uv;
+uniform sampler2D pano;
+uniform vec3 forward, across, above; // the backdrop's camera, scaled to its field of view
+out vec4 result;
+void main() {
+    vec3 d = normalize(forward + across * (uv.x * 2.0 - 1.0) + above * (uv.y * 2.0 - 1.0));
+    float az = atan(d.y, d.x), el = asin(clamp(d.z, -1.0, 1.0));
+    vec3 c = texture(pano, vec2(az / 6.2831853, el / 1.7453293 + 0.5)).rgb;
+    c *= 1.0 - 0.3 * dot(uv - 0.5, uv - 0.5);
+    result = vec4(c, 1.0);
+}
+`;
+
 export const BACK_VERTEX = HEAD + `
 out vec2 uv;
 void main() {

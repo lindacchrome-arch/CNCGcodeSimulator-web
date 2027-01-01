@@ -49,6 +49,10 @@ export class MachineView {
     this.stockDepth = compile(gl, S.STOCK_VERTEX, S.STOCK_DEPTH_FRAGMENT);
     this.lineShader = compile(gl, S.SOLID_VERTEX, S.LINE_FRAGMENT);
     this.backShader = compile(gl, S.BACK_VERTEX, S.BACK_FRAGMENT);
+    this.panoShader = compile(gl, S.BACK_VERTEX, S.PANO_FRAGMENT);
+    this.shopShader = compile(gl, S.BACK_VERTEX, S.SHOP_FRAGMENT);
+    this.pano = null;
+    this.painted = 0;
     this.emptyVao = gl.createVertexArray();
     this.shapes = new Map();
     this.meshes = {};
@@ -793,6 +797,30 @@ export class MachineView {
     for (const z of [-14, 8]) this.box([post[0], back - 2, hub + z - 4], [60, 4, 5], latheGround, 1);
   }
 
+  // The panorama is painted once into a texture; each frame only looks it up.
+  paintShop(shop) {
+    const gl = this.gl, width = 2048, height = 640;
+    if (!this.pano) {
+      this.pano = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.pano);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+        [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      this.panoFbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.panoFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.pano, 0);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.panoFbo);
+    gl.viewport(0, 0, width, height);
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(this.panoShader);
+    gl.uniform1i(this.panoShader.at('shop'), shop);
+    gl.bindVertexArray(this.emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    this.painted = shop;
+  }
+
   // The mill's stock, drawn from the height texture.
   drawStock(offset) {
     const gl = this.gl, program = this.depthPass ? this.stockDepth : this.stockShader;
@@ -921,12 +949,30 @@ export class MachineView {
       this.depthPass = false;
     }
 
+    const shop = this.shown ? 0 : options.shop || 0;
+    if (shop && shop !== this.painted) this.paintShop(shop);
+
     // Pass 2: the picture.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
-    gl.useProgram(this.backShader);
+    if (shop) {
+      // The backdrop looks up and down less than the camera does, and wider, so the
+      // room stays in view when looking down at the machine.
+      const yaw = this.yaw, p = this.pitch * 0.3 + 0.08, k = Math.tan(30 * PI / 180), aspect = width / height;
+      const fwd = [-Math.sin(yaw) * Math.cos(p), Math.cos(yaw) * Math.cos(p), -Math.sin(p)], s = [Math.cos(yaw), Math.sin(yaw), 0];
+      const u = cross(s, fwd);
+      gl.useProgram(this.shopShader);
+      gl.uniform3f(this.shopShader.at('forward'), ...fwd);
+      gl.uniform3f(this.shopShader.at('across'), s[0] * k * aspect, s[1] * k * aspect, 0);
+      gl.uniform3f(this.shopShader.at('above'), u[0] * k, u[1] * k, u[2] * k);
+      gl.uniform1i(this.shopShader.at('pano'), 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.pano);
+    } else {
+      gl.useProgram(this.backShader);
+    }
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.DEPTH_TEST);
@@ -950,7 +996,7 @@ export class MachineView {
       gl.uniform1f(this.solid.at('turn'), options.cutaway ? options.spin : 0);
       gl.uniform1f(this.solid.at('unmarked'), this.shown ? 1 : 0);
       this.drawScene(state, options);
-      if (options.machine && !this.shown) { // the shop floor
+      if (options.machine && !this.shown && !shop) { // the plain floor
         const z = lathe ? -Math.max(stock.diameter / 2 + 18, 34) - 104 : -stock.t - 130;
         const radius = Math.max(stock.w * 6, stock.length * 6, stock.diameter * 8, 1100);
         gl.useProgram(this.solid);

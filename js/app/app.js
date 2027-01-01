@@ -23,7 +23,7 @@ const EXAMPLES = ['first-cuts.nc', 'bearing-plate.nc', 'ripple-surface.nc', 'lat
 const settings = (() => {
   try { return JSON.parse(localStorage.getItem('cnc-sim-settings')) ?? {}; } catch { return {}; }
 })();
-const options = { path: settings.path ?? true, machine: settings.machine ?? true, tableMoves: true, cutaway: settings.cutaway ?? false, spin: 0, playing: false, dt: 0 };
+const options = { path: settings.path ?? true, machine: settings.machine ?? true, tableMoves: true, cutaway: settings.cutaway ?? false, shop: settings.shop ?? 0, spin: 0, playing: false, dt: 0 };
 
 let store = new BrowserStore();
 let docs = [], active = null, selected = '', selectedFolder = false;
@@ -724,7 +724,9 @@ const MENUS = [
   ['Program', [['Add operation...', showOperation, 'Ctrl+Shift+A']]],
   ['Simulate', [['Play / Pause', togglePlay, 'F5'], ['Next line', step, 'F10'], ['Run to cursor', runToCursor, 'Ctrl+F10'],
     ['Back to start', () => seek(0), 'Shift+F5'], ['Jump to end', () => sim && seek(sim.duration), 'Shift+F10']]],
-  ['View', [['Isometric', () => look('iso')], ['Top', () => look('top')], ['Front', () => look('front')]]],
+  ['View', [['Isometric', () => look('iso')], ['Top', () => look('top')], ['Front', () => look('front')], null,
+    ...['Plain', 'Industrial plant', 'Machine shop', 'Production hall'].map((name, i) =>
+      [name + ' background', () => { options.shop = i; needsDraw = true; saveSettings(); }, () => options.shop === i ? '✓' : ''])]],
   ['Help', [['About', () => openDialog('CNC G-code Simulator',
     el('p', { textContent: 'Write G-code and watch it machined on a mill or lathe. It is a practice and checking tool: always dry-run a program on the real machine before cutting.' }),
     el('p', { textContent: 'Files you create are kept in this browser only. Use Download to keep a copy.' }),
@@ -737,7 +739,7 @@ function menuList(items) {
     if (!item) return el('li', { className: 'rule' });
     const [label, action, keys = '', shown] = item;
     if (shown && !shown()) return null;
-    return el('li', {}, el('button', { onclick: () => { closeMenus(); action(); } }, label, el('span', { textContent: keys })));
+    return el('li', {}, el('button', { onclick: () => { closeMenus(); action(); } }, label, el('span', { textContent: typeof keys === 'function' ? keys() : keys })));
   }));
 }
 function contextMenu(x, y, items) {
@@ -846,7 +848,7 @@ function controls(canvas, which) {
 }
 
 function saveSettings() {
-  Object.assign(settings, { path: options.path, machine: options.machine, cutaway: options.cutaway, speed });
+  Object.assign(settings, { path: options.path, machine: options.machine, cutaway: options.cutaway, shop: options.shop, speed });
   try { localStorage.setItem('cnc-sim-settings', JSON.stringify(settings)); } catch { /* not important */ }
 }
 
