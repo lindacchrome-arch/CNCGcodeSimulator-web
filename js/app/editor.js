@@ -11,7 +11,7 @@ const MILL_CODES = [
   ['G20', 'Units are inches.'], ['G21', 'Units are millimetres.'], ['G28', 'Rapid to machine home, through any point given.'],
   ['G40', 'Cutter compensation off.'], ['G41', 'Cutter compensation, tool to the left of the path. D is the tool.'],
   ['G42', 'Cutter compensation, tool to the right of the path. D is the tool.'],
-  ['G43', 'Tool length offset on. The simulator assumes every tool is measured correctly.'], ['G49', 'Tool length offset off.'],
+  ['G43', 'Tool length offset on. The simulator assumes every tool is measured correctly.'], ['G43.4', '5-axis tool centre point control: X Y Z are the tool tip on the part.'], ['G49', 'Tool length offset off.'],
   ['G52', 'Temporary shift of the current work offset.'], ['G53', 'Use machine coordinates for this line only.'],
   ['G54', 'Work offset 1. G55 to G59 are 2 to 6.'], ['G73', 'Chip-breaking drill cycle. Z depth, R retract height, Q peck.'],
   ['G80', 'Cancel the drilling cycle.'], ['G81', 'Drill cycle. Z depth, R retract height.'],

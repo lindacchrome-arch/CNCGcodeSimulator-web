@@ -25,6 +25,29 @@ const rawMetal = mat(0x74787c, 0.9, 0.5, ROUGH), cutMetal = mat(0xd3dade, 1, 0.2
 const insertGold = mat(0xd2a84a, 1, 0.28, PLAIN), drillSteel = mat(0x8f969a, 1, 0.32, BRUSHED);
 const brightChip = mat(0xdfe4e7, 1, 0.2, PLAIN), strawChip = mat(0xc9a45c, 1, 0.28, PLAIN);
 const floorPaint = mat(0x44484b, 0, 0.8, FLOOR);
+const marker = mat(0xe0a23a, 0, 0.3, PLAIN);
+
+// Column-major 4x4 matrices: product(a, b) applies b first, then a.
+function product(a, b) {
+  const out = new Array(16).fill(0);
+  for (let col = 0; col < 4; col++)
+    for (let row = 0; row < 4; row++)
+      for (let m = 0; m < 4; m++) out[col * 4 + row] += a[m * 4 + row] * b[col * 4 + m];
+  return out;
+}
+const aboutX = degrees => { const c = Math.cos(degrees * PI / 180), s = Math.sin(degrees * PI / 180); return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]; };
+const aboutZ = degrees => { const c = Math.cos(degrees * PI / 180), s = Math.sin(degrees * PI / 180); return [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; };
+const moved = (m, p) => [0, 1, 2].map(i => m[i] * p.x + m[4 + i] * p.y + m[8 + i] * p.z + m[12 + i]);
+
+// 5-axis sizes, from the stock: the A axis passes through the middle of the part's base.
+const pivot = k => ({ x: k.x + k.w / 2, y: k.y + k.l / 2, z: -k.t });
+const discRadius = k => Math.max(k.w, k.l) * 0.6 + 10;
+const baseTop = k => -Math.max(discRadius(k), 36) - 14;
+/** Where the part sits in the world: the table turns it, unless the part is held still. */
+function partMatrix(stock, state, options) {
+  const p = pivot(stock), centred = place(-p.x, -p.y, -p.z);
+  return options.tableMoves ? product(aboutX(state.a), product(aboutZ(state.c), centred)) : centred;
+}
 
 export class MachineView {
   constructor(canvas) {
@@ -56,6 +79,8 @@ export class MachineView {
     this.emptyVao = gl.createVertexArray();
     this.shapes = new Map();
     this.meshes = {};
+    this.chunkMeshes = [];
+    this.frame = place(0, 0, 0); // applied to everything drawn
     this.toolKey = null;
     this.barStale = true;
     this.barCutaway = null;
@@ -85,9 +110,12 @@ export class MachineView {
     const first = !this.sim && !this.shown, previous = JSON.stringify(this.stock);
     this.stock = map.stock;
     this.shown = map;
+    this.releaseChunks();
     if (map.stock.bar) {
       this.barStale = true;
       this.measurePart(map);
+    } else if (map.stock.five) {
+      this.updateChunks(map);
     } else {
       this.buildStock(map);
     }
@@ -104,12 +132,13 @@ export class MachineView {
     const previous = this.stock;
     this.sim = sim;
     this.stock = sim.program.stock;
+    this.releaseChunks();
     if (this.stock.bar) this.barStale = true;
-    else this.buildStock(sim.map);
+    else if (!this.stock.five) this.buildStock(sim.map);
     this.buildPath(sim.program);
     this.toolKey = null;
     sim.changed = true;
-    const same = previous && ['bar', 'x', 'y', 'w', 'l', 't', 'diameter', 'length', 'bore', 'face'].every(k => previous[k] === this.stock[k]);
+    const same = previous && ['bar', 'five', 'x', 'y', 'w', 'l', 't', 'diameter', 'length', 'bore', 'face'].every(k => previous[k] === this.stock[k]);
     if (!same) { this.chips = []; this.look('iso'); }
   }
 
@@ -123,6 +152,14 @@ export class MachineView {
       this.yaw = preset === 'iso' ? 0.6 : 0;
       this.pitch = preset === 'iso' ? 0.5 : preset === 'top' ? 1.5699 : 0;
       this.target = [0, 0, 0];
+      return;
+    }
+    if (stock.five) {
+      const size = Math.max(stock.w, stock.l, stock.t, 60);
+      this.distance = size * 6.2;
+      this.yaw = preset === 'iso' ? -0.57 : 0;
+      this.pitch = preset === 'iso' ? 0.42 : preset === 'top' ? 1.5699 : 0.04;
+      this.target = [0, 0, stock.t * 0.8];
       return;
     }
     if (stock.bar) {
@@ -227,7 +264,7 @@ export class MachineView {
     if (!mesh?.count) return;
     const gl = this.gl, program = this.depthPass ? this.solidDepth : this.solid;
     gl.useProgram(program);
-    gl.uniformMatrix4fv(program.at('model'), false, model);
+    gl.uniformMatrix4fv(program.at('model'), false, product(this.frame, model));
     if (!this.depthPass) {
       gl.uniform3fv(program.at('color'), material.rgb);
       gl.uniform3f(program.at('material'), material.metal, material.rough, material.finish);
@@ -247,11 +284,11 @@ export class MachineView {
     const c = Math.min(r * 0.2, length * 0.2, 1.2);
     this.turnedPart(base, [[0, 0], [r - c, 0], [r, c], [r, length - c], [r - c, length], [0, length]], material, sides, alongX);
   }
-  lines(mesh, at, r, g, b, a) {
+  lines(mesh, model, r, g, b, a) {
     if (!mesh?.count) return;
     const gl = this.gl;
     gl.useProgram(this.lineShader);
-    gl.uniformMatrix4fv(this.lineShader.at('model'), false, place(...at));
+    gl.uniformMatrix4fv(this.lineShader.at('model'), false, model);
     gl.uniform4f(this.lineShader.at('color'), r, g, b, a);
     gl.bindVertexArray(mesh.vao);
     gl.drawArrays(gl.LINES, 0, mesh.count);
@@ -263,12 +300,12 @@ export class MachineView {
   // fall, tumble and fade away after a moment.
   moveChips(state, options, cutting) {
     const stock = this.stock, dt = Math.min(options.dt, 0.05);
-    const floor = stock.bar ? -Math.max(stock.diameter / 2 + 18, 34) - 60 : -stock.t - 8;
+    const floor = stock.five ? baseTop(stock) : stock.bar ? -Math.max(stock.diameter / 2 + 18, 34) - 60 : -stock.t - 8;
     for (const c of this.chips) {
       c.age += dt;
       // On the mill a chip over the part lands on it rather than falling through.
       let rest = floor;
-      if (!stock.bar && c.z > -2) {
+      if (!stock.bar && !stock.five && c.z > -2) {
         const ox = options.tableMoves ? stock.x - state.pos.x : -stock.w / 2, oy = options.tableMoves ? stock.y - state.pos.y : -stock.l / 2;
         if (c.x > ox && c.x < ox + stock.w && c.y > oy && c.y < oy + stock.l) rest = 0.4;
       }
@@ -287,11 +324,11 @@ export class MachineView {
       return lo + (hi - lo) * ((this.chipSeed >>> 8) & 0xffff) / 65535;
     };
     const cx = stock.x + stock.w / 2, cy = stock.y + stock.l / 2, p = state.pos;
-    const tip = stock.bar ? [p.z - this.barMiddle(), 0, p.x] : options.tableMoves ? [0, 0, p.z] : [p.x - cx, p.y - cy, p.z];
+    const tip = stock.five ? moved(partMatrix(stock, state, options), p) : stock.bar ? [p.z - this.barMiddle(), 0, p.x] : options.tableMoves ? [0, 0, p.z] : [p.x - cx, p.y - cy, p.z];
     for (let k = 0; k < 5 && this.chips.length < 220; k++) {
       const a = random(0, 2 * PI), out = stock.bar ? 0 : this.toolShape.diameter / 2;
       const c = { x: tip[0] + out * Math.cos(a), y: tip[1] + out * Math.sin(a), z: 0, age: 0 };
-      c.z = (stock.bar ? tip[2] : Math.max(tip[2], 0)) + random(0.5, 2);
+      c.z = (stock.bar || stock.five ? tip[2] : Math.max(tip[2], 0)) + random(0.5, 2);
       if (stock.bar) { // off the top of the turning bar, towards the front
         c.vx = random(-40, 70); c.vy = random(-130, -30); c.vz = random(20, 130);
       } else {
@@ -697,8 +734,16 @@ export class MachineView {
     }
 
     // The cutter, spinning while the program runs.
+    this.frame = place(...head);
+    this.drawSpindle(options, t ? reach : 70, true);
+    this.frame = place(0, 0, 0);
+  }
+
+  drawSpindle(options, depthBody, casing) {
+    const onHead = (x, y, z) => [x, y, z];
+    // The cutter, spinning while the program runs.
     const r = this.toolShape.diameter / 2, toolTop = this.toolTop;
-    this.draw(this.meshes.tool, spun(...head, -options.spin), cutter);
+    this.draw(this.meshes.tool, spun(0, 0, 0, -options.spin), cutter);
     this.rod(onHead(0, 0, toolTop), r * 0.96, 16, chrome);
     if (!options.machine) return;
     const nut = Math.max(12, r + 5), z = toolTop + 12;
@@ -708,7 +753,7 @@ export class MachineView {
     this.turnedPart(onHead(0, 0, z + 13), [[0, 0], [nut, 0], [nut - 1.5, 2], [nut + 4, 14], [nut + 9, 15], [nut + 9, 18], [nut + 5, 20], [nut + 9, 22], [nut + 9, 25], [0, 25]], blackSteel);
     const nose = Math.max(26, nut + 11);
     this.turnedPart(onHead(0, 0, z + 38), [[0, 0], [nose - 4, 0], [nose - 2, 2], [nose - 2, 8], [nose, 10], [nose, 40], [nose - 3, 43], [0, 43]], chrome);
-    const depthBody = t ? reach : 70;
+    if (!casing) return;
     this.box(onHead(0, (depthBody - 34) / 2, toolTop + 129), [100, depthBody + 34, 96], enamel, 16);
     this.box(onHead(0, -34.6, toolTop + 140), [62, 1.6, 26], dark, 0.7);
     for (const x of [-20, -10]) this.rod(onHead(x, -36, toolTop + 140), 2.6, 1, x < -15 ? green : amber);
@@ -716,6 +761,83 @@ export class MachineView {
     this.rod(onHead(0, 4, toolTop + 177), 31, 58, dark);
     for (let i = 0; i < 8; i++) this.rod(onHead(0, 4, toolTop + 182 + i * 6.5), 34, 2.2, blackSteel);
     this.rod(onHead(0, 4, toolTop + 235), 33, 9, enamel);
+  }
+
+  releaseChunks() {
+    for (const c of this.chunkMeshes) { release(this.gl, c.raw); release(this.gl, c.cut); }
+    this.chunkMeshes = [];
+  }
+
+  // Remake the blocks of triangles the tool has changed since they were last drawn.
+  updateChunks(map) {
+    const send = m => {
+      if (!m.index.length) return null;
+      const b = new Builder();
+      for (let i = 0; i < m.vertices.length; i += 6) b.push(...m.vertices.slice(i, i + 6));
+      for (let i = 0; i < m.index.length; i += 3) b.index.push(m.index[i], m.index[i + 1], m.index[i + 2]);
+      return upload(this.gl, b);
+    };
+    const nx = map.chunks(0), ny = map.chunks(1), nz = map.chunks(2);
+    for (let z = 0, i = 0; z < nz; z++)
+      for (let y = 0; y < ny; y++)
+        for (let x = 0; x < nx; x++, i++) {
+          const c = this.chunkMeshes[i] ??= { raw: null, cut: null, drawn: 0 };
+          if (c.drawn === map.stamps[i]) continue;
+          c.drawn = map.stamps[i];
+          const { raw, cut } = map.meshChunk(x, y, z);
+          release(this.gl, c.raw);
+          release(this.gl, c.cut);
+          c.raw = send(raw);
+          c.cut = send(cut);
+        }
+  }
+
+  drawChunks(model) {
+    for (const c of this.chunkMeshes) {
+      this.draw(c.raw, model, rawMetal);
+      this.draw(c.cut, model, cutMetal);
+    }
+  }
+
+  // The trunnion: a cradle that tilts about X (the A axis) carrying a round table
+  // that turns (the C axis). The head above moves in X, Y and Z.
+  drawFive(state, options) {
+    const stock = this.stock, moves = options.tableMoves;
+    const r = discRadius(stock), w = r + 14, floorZ = baseTop(stock), reach = r + 120;
+    const still = place(0, 0, 0), tilt = moves ? aboutX(state.a) : still;
+    const part = partMatrix(stock, state, options);
+    this.drawChunks(part);
+    if (options.machine) {
+      // The C table, with two slots so its turning can be seen.
+      this.frame = moves ? product(tilt, aboutZ(state.c)) : still;
+      this.rod([0, 0, -10], r, 9.9, millTable);
+      this.box([0, 0, -0.35], [r * 1.9, 5, 0.5], blackSteel, 0);
+      this.box([0, 0, -0.34], [5, r * 1.9, 0.5], blackSteel, 0);
+      this.box([r - 5, 0, -0.2], [7, 7, 0.5], marker, 0);
+      // The A cradle it sits on.
+      this.frame = tilt;
+      this.rod([0, 0, -22], r * 0.6, 12, chrome);
+      this.box([0, 0, -28], [w * 2, r * 1.3, 12], paint, 4);
+      for (const x of [-w, w]) this.box([x, 0, -11], [12, r * 1.1, 46], paint, 4);
+      this.rod([w + 6, 0, 0], 13, 16, chrome, 48, true);
+      this.rod([-w - 22, 0, 0], 13, 16, chrome, 48, true);
+      this.frame = still;
+      // Bearing housings, base and column.
+      for (const x of [-w - 30, w + 30]) {
+        this.box([x, 0, (floorZ + 4) / 2], [20, 52, 4 - floorZ], dark, 5);
+        this.rod([x - 11, 0, 0], 19, 22, blackSteel, 48, true);
+      }
+      this.box([0, 20, floorZ - 10], [w * 2 + 96, Math.max(r * 2.2, 130) + 40, 20], millTable, 3);
+      this.box([0, 40, floorZ - 44], [w * 2 + 60, reach * 2, 48], paint, 9);
+      this.box([0, reach + 50, floorZ + 160], [130, 92, 400], paint, 14);
+      for (const x of [-40, 40]) this.box([x, reach + 1, floorZ + 180], [13, 7, 350], millGround, 1.5);
+      for (let i = 0; i < 9; i++) this.box([0, reach + 2, floorZ + 14 + i * 7], [62, 9 - (i % 2) * 4, 7], bellows, 1.5);
+    }
+    // The head: upright when the table does the turning, tilted round the part when not.
+    const at = place(...moved(part, state.pos));
+    this.frame = moves ? at : product(at, product(aboutZ(-state.c), aboutX(-state.a)));
+    this.drawSpindle(options, reach, moves);
+    this.frame = still;
   }
 
   drawLathe(state, options) {
@@ -840,6 +962,7 @@ export class MachineView {
   // The finished part by itself, centred on the origin.
   drawPart(options) {
     const stock = this.stock, map = this.shown;
+    if (stock.five) return this.drawChunks(place(-(stock.x + stock.w / 2), -(stock.y + stock.l / 2), stock.t / 2));
     if (!stock.bar) return this.drawStock([-(stock.x + stock.w / 2), -(stock.y + stock.l / 2), stock.t / 2]);
     const from = -stock.length + this.part.from * map.dx, to = this.part.to === map.nx ? stock.face : -stock.length + this.part.to * map.dx;
     const x = this.barMiddle() - (from + to) / 2;
@@ -853,6 +976,11 @@ export class MachineView {
     const stock = this.stock;
     if (stock.bar) {
       this.drawLathe(state, options);
+      this.drawChips();
+      return;
+    }
+    if (stock.five) {
+      this.drawFive(state, options);
       this.drawChips();
       return;
     }
@@ -904,7 +1032,8 @@ export class MachineView {
         this.barCutaway = options.cutaway;
         this.barStale = false;
       }
-      if (!lathe && changed) {
+      if (stock.five) this.updateChunks(sim.map);
+      else if (!lathe && changed) {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.heights);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, sim.map.nx, sim.map.ny, gl.RED, gl.FLOAT, sim.map.heights);
@@ -923,7 +1052,7 @@ export class MachineView {
       viewProjection = multiply(proj, viewRows(eye, right, cross(right, f), f));
 
       // The lamp's view: a square box around the work, seen from the sun's direction.
-      const size = lathe ? Math.max(stock.length * 2.2, stock.diameter * 4, 220) : Math.max(stock.w * 2.4, stock.l * 2.8, 330);
+      const size = stock.five ? Math.max(discRadius(stock) * 9, 330) : lathe ? Math.max(stock.length * 2.2, stock.diameter * 4, 220) : Math.max(stock.w * 2.4, stock.l * 2.8, 330);
       const sun = normalise([-0.3487, -0.5480, 0.7605]);
       const lamp = sun.map(v => v * size * 2), lf = sun.map(v => -v);
       const ls = normalise(cross(lf, [0, 0, 1]));
@@ -994,10 +1123,10 @@ export class MachineView {
       const lathe = stock.bar;
       gl.useProgram(this.solid); // marks on the bar turn with it
       gl.uniform1f(this.solid.at('turn'), options.cutaway ? options.spin : 0);
-      gl.uniform1f(this.solid.at('unmarked'), this.shown ? 1 : 0);
+      gl.uniform1f(this.solid.at('unmarked'), this.shown || stock.five ? 1 : 0);
       this.drawScene(state, options);
       if (options.machine && !this.shown && !shop) { // the plain floor
-        const z = lathe ? -Math.max(stock.diameter / 2 + 18, 34) - 104 : -stock.t - 130;
+        const z = stock.five ? baseTop(stock) - 118 : lathe ? -Math.max(stock.diameter / 2 + 18, 34) - 104 : -stock.t - 130;
         const radius = Math.max(stock.w * 6, stock.length * 6, stock.diameter * 8, 1100);
         gl.useProgram(this.solid);
         gl.uniform3f(this.solid.at('centre'), 0, 0, radius);
@@ -1007,11 +1136,12 @@ export class MachineView {
       if (options.path && !this.shown) {
         const cx = stock.x + stock.w / 2, cy = stock.y + stock.l / 2;
         const work = lathe ? [0, 0, 0] : options.tableMoves ? [-state.pos.x, -state.pos.y, 0] : [-cx, -cy, 0];
+        const along = stock.five ? partMatrix(stock, state, options) : place(...work);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.colorMask(true, true, true, false); // keep the picture opaque
-        this.lines(this.meshes.cutPath, work, 0.05, 0.55, 1, 0.9);
-        this.lines(this.meshes.rapidPath, work, 1, 0.48, 0.1, 0.6);
+        this.lines(this.meshes.cutPath, along, 0.05, 0.55, 1, 0.9);
+        this.lines(this.meshes.rapidPath, along, 1, 0.48, 0.1, 0.6);
         gl.colorMask(true, true, true, true);
         gl.disable(gl.BLEND);
       }

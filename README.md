@@ -1,6 +1,6 @@
 # CNC G-code Simulator (browser version)
 
-Write G-code and watch it machined on a 3D mill or lathe.
+Write G-code and watch it machined on a 3D mill (3-axis or 5-axis) or lathe.
 
 **[Open the simulator](https://lindacchrome-arch.github.io/CNCGcodeSimulator-web/)**
 
@@ -9,6 +9,12 @@ Nothing to install and no account. It needs a browser with WebGL 2, which any cu
 ![The mill finishing a rippled surface](docs/mill.jpg)
 
 ![A bushing on the lathe, cut away to show the bore](docs/lathe-cutaway.jpg)
+
+## 5-axis mill
+
+Open `compressor-blade.nc` to machine a turbine compressor blade on a tilting, turning table. The whole program is in [examples/compressor-blade.nc](examples/compressor-blade.nc); the rules are in the [G-code reference](docs/gcode-reference.md#5-axis-mill).
+
+![The compressor blade on the 5-axis mill](docs/five-axis.png)
 
 ## What it does
 

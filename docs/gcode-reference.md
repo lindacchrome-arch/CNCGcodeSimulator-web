@@ -30,7 +30,7 @@
 
 ## Reported as not simulated
 
-`G84`, `G93`, `G95`, macro variables and expressions, and the `A B C U V W` axes.
+`G84`, `G93`, `G95`, macro variables and expressions, and the `B U V W` axes. `A` and `C` are simulated on the mill only.
 
 ## Assumptions
 
@@ -55,6 +55,22 @@
 | `G40` | Cancel |
 
 On the mill the radius is half the diameter of tool `D` (or of the tool in the spindle). On the lathe it is the nose radius of the `TURN` or `BORE` tool; with the usual turning toward the chuck, use `G42` outside and `G41` inside. The first move after `G41`/`G42` leads in. Outside corners are rolled round, and an inside corner too tight for the tool is reported.
+
+## 5-axis mill
+
+A mill program that uses `A`, `C` or `G43.4` runs on a 5-axis trunnion mill: `A` tilts the table about X (-120 to 120 degrees) and `C` turns it.
+
+- `X Y Z` are the tool tip measured on the part, as with tool centre point control (`G43.4`). The part's zero turns with the table.
+- At `A0 C0` the tool points along +Z. With `A90 C0` it points along +Y, and with `A90 C90` along +X.
+- `A` and `C` move in step with `X Y Z` on the same line. Rapid table moves run at 60 degrees a second, and cutting moves at no more than 30.
+- Not simulated here: `G41`/`G42`, arcs that also turn `A` or `C`, and drilling cycles with the table tilted.
+- The stock is the usual block, or a round bar standing on the table, centred on `X0 Y0`:
+
+```gcode
+(STOCK ROUND D44 H62)        diameter and height; the top is Z0
+```
+
+[examples/compressor-blade.nc](../examples/compressor-blade.nc) machines a turbine compressor blade this way.
 
 ## Lathe
 

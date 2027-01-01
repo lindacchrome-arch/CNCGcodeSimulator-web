@@ -18,7 +18,7 @@ const el = (tag, props = {}, ...children) => {
 const SPEEDS = [0.05, 0.1, 0.25, 0.5, 1, 5, 20, 60, 200];
 const TOOL_NAMES = { FLAT: 'Flat end', BALL: 'Ball nose', VBIT: 'V-bit', DRILL: 'Drill', TURN: 'Turning', BORE: 'Boring', GROOVE: 'Grooving', THREAD: 'Threading', THREADBORE: 'Thread (inside)' };
 const MILL_TYPES = ['FLAT', 'BALL', 'VBIT', 'DRILL'], LATHE_TYPES = ['TURN', 'BORE', 'GROOVE', 'THREAD', 'THREADBORE', 'DRILL'];
-const EXAMPLES = ['first-cuts.nc', 'bearing-plate.nc', 'ripple-surface.nc', 'lathe-stepped-shaft.nc', 'lathe-bushing.nc', 'lathe-threaded-stud.nc'];
+const EXAMPLES = ['first-cuts.nc', 'bearing-plate.nc', 'ripple-surface.nc', 'compressor-blade.nc', 'lathe-stepped-shaft.nc', 'lathe-bushing.nc', 'lathe-threaded-stud.nc'];
 
 const settings = (() => {
   try { return JSON.parse(localStorage.getItem('cnc-sim-settings')) ?? {}; } catch { return {}; }
@@ -368,6 +368,8 @@ function renderSimName() {
   const lathe = !!program?.lathe;
   $('cutawayLabel').hidden = !lathe;
   $('tableLabel').hidden = lathe;
+  $('tableLabel').title = program?.stock.five ? 'On: the table tilts (A) and turns (C), like a real trunnion mill. Off: the part stays still and the spindle tilts round it.'
+    : 'On: the table slides under the spindle, like a real mill. Off: the part stays still.';
   for (const id of ['start', 'play', 'step', 'end', 'scrub']) $(id).disabled = !sim;
 }
 
@@ -411,7 +413,12 @@ function renderStatus(state) {
   const axis = v => v.toFixed(3).padStart(8);
   const items = lathe ? [['X dia', axis(pos.x * 2), 'axis']] : [['X', axis(pos.x), 'axis'], ['Y', axis(pos.y), 'axis']];
   const tool = !state?.tool ? '-' : `T${state.toolNumber} ${lathe ? TOOL_NAMES[state.tool.type] : fmt(state.tool.diameter)}`;
-  items.push(['Z', axis(pos.z), 'axis'], ['Feed', String(Math.round(state?.feed ?? 0))], ['Spindle', String(Math.round(state?.spindle ?? 0))], ['Tool', tool]);
+  items.push(['Z', axis(pos.z), 'axis']);
+  if (program?.stock.five) {
+    const turned = (((state?.c ?? 0) % 360) + 360) % 360; // shown as one turn
+    items.push(['A', String(Math.round((state?.a ?? 0) * 10) / 10), 'axis'], ['C', String(Math.round(turned * 10) / 10), 'axis']);
+  }
+  items.push(['Feed', String(Math.round(state?.feed ?? 0))], ['Spindle', String(Math.round(state?.spindle ?? 0))], ['Tool', tool]);
   const text = JSON.stringify(items);
   if (text !== shownReadout) {
     shownReadout = text;
@@ -548,11 +555,12 @@ function renderSetup() {
   const stock = { ...program.stock };
   const stockDone = () => {
     const s = stock;
-    const valid = lathe ? s.diameter > 0 && s.length > 0 && s.bore >= 0 && s.bore < s.diameter && s.face >= 0 : s.w > 0 && s.l > 0 && s.t > 0;
+    const valid = lathe ? s.diameter > 0 && s.length > 0 && s.bore >= 0 && s.bore < s.diameter && s.face >= 0 : s.round ? s.diameter > 0 && s.t > 0 : s.w > 0 && s.l > 0 && s.t > 0;
     if (!valid) return notify(lathe ? 'Diameter and length must be above 0, and the bore smaller than the diameter.' : 'Width, length and thickness must be greater than 0.', true);
     apply(stockEdit(doc.editor.text, s));
   };
   const fields = lathe ? [['Diameter', 'diameter'], ['Length', 'length'], ['Bore', 'bore'], ['Face allowance', 'face']]
+    : program.stock.round ? [['Diameter', 'diameter'], ['Height', 't']]
     : [['X', 'x'], ['Y', 'y'], ['Width', 'w'], ['Length', 'l'], ['Thickness', 't']];
   const heading = el('h3', {}, 'Stock (mm)', program.stock.guessed ? el('small', { textContent: 'guessed from the toolpath; edit to save it in the file' }) : null);
 
@@ -585,7 +593,7 @@ const formValues = OPERATIONS.map(defaults);
 let opIndex = 0, opLathe = false, opStock = newStock();
 
 function fillFromStock() {
-  const same = program && !program.stock.guessed && program.stock.bar === opLathe;
+  const same = program && !program.stock.guessed && !program.stock.five && program.stock.bar === opLathe;
   opStock = same ? program.stock : newStock({ bar: opLathe });
   OPERATIONS.forEach((op, i) => {
     for (const f of op.fields) if (f.fromStock) formValues[i][f.key] = opStock[f.fromStock];
@@ -904,15 +912,22 @@ async function start() {
   document.addEventListener('visibilitychange', () => { needsDraw = true; });
 
   // First visit: put the example programs in the browser's storage.
-  if (store.empty) {
+  const fetchExample = async name => {
+    const response = await fetch(new URL(`../../examples/${name}`, import.meta.url));
+    if (response.ok) await store.write('Examples/' + name, await response.text());
+  };
+  const firstVisit = store.empty;
+  if (firstVisit) {
     await attempt(async () => {
       await store.createFolder('Examples');
-      for (const name of EXAMPLES) {
-        const response = await fetch(new URL(`../../examples/${name}`, import.meta.url));
-        if (response.ok) await store.write('Examples/' + name, await response.text());
-      }
+      for (const name of EXAMPLES) await fetchExample(name);
     });
+  } else if (!settings.bladeAdded && await store.exists('Examples') && !await store.exists('Examples/compressor-blade.nc')) {
+    // Someone who came before the 5-axis mill gets its example, once.
+    await attempt(() => fetchExample('compressor-blade.nc'));
   }
+  settings.bladeAdded = true;
+  saveSettings();
   renderSimName();
   renderProblems();
   renderSetup();
