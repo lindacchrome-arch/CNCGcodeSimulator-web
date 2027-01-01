@@ -334,6 +334,7 @@ export function analyze(program, maxCells = 500) {
       next = (Math.floor(s.t1 / gap) + 1) * gap;
     }
   }
+  out.finished = map.heights;
   return out;
 }
 
@@ -341,6 +342,42 @@ function positionAt(s, time) {
   const span = s.t1 - s.t0;
   const t = span > 0 ? clamp((time - s.t0) / span, 0, 1) : 1;
   return { x: s.from.x + (s.to.x - s.from.x) * t, y: s.from.y + (s.to.y - s.from.y) * t, z: s.from.z + (s.to.z - s.from.z) * t };
+}
+
+/**
+ * The finished piece of lathe bar: slices [from, to). Slices [0, held) stay in
+ * the chuck; held is 0 unless the program parted the piece off.
+ */
+export function finishedPart(m) {
+  // A wall thinner than this snaps off.
+  const solid = i => f(m.heights[i] - m.heights[m.nx + i]) > f(0.2);
+  let first = 0, end = m.nx;
+  while (end > 0 && !solid(end - 1)) end--;
+  while (first < end && !solid(first)) first++;
+  for (let i = first; i < end; i++) {
+    if (solid(i)) continue;
+    let next = i;
+    while (!solid(next)) next++;
+    return { held: i, from: next, to: end };
+  }
+  return { held: 0, from: 0, to: end };
+}
+
+export const EJECT_SECONDS = 2.5; // long enough for any bar to land
+
+/** Where the part is this long after the program ends, in mm: the jaws open, it slides out and drops. */
+export function ejection(seconds, parted, fall) {
+  const ease = (from, to, t) => {
+    const k = clamp((t - from) / (to - from), 0, 1);
+    return k * k * (3 - 2 * k);
+  };
+  const opening = parted ? 0 : 0.4, sliding = parted ? 0.4 : 0.8;
+  const falling = Math.max(seconds - opening - sliding, 0);
+  return {
+    open: parted ? 0 : 4 * ease(0, opening, seconds),
+    out: (parted ? 3 : 16) * ease(opening, opening + sliding, seconds),
+    drop: Math.min(300 * falling * falling, Math.max(fall, 0)),
+  };
 }
 
 export class Simulation {

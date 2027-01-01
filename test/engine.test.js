@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseProgram } from '../js/engine/interpreter.js';
-import { analyze, Simulation } from '../js/engine/simulation.js';
+import { analyze, Simulation, StockMap, finishedPart, ejection, EJECT_SECONDS } from '../js/engine/simulation.js';
 import { formatStock, formatTool, newStock, newTool, defaultAngle, TOOL_TYPES } from '../js/engine/directives.js';
 import { OPERATIONS, buildOperation, buildProgram, millCut, latheCut } from '../js/engine/operations.js';
 
@@ -42,6 +42,11 @@ for (const { name, source, expect } of reference.programs) {
     sim.seek(program.duration);
     const heights = sim.map.heights;
     assert.equal(heights.length, expect.cells);
+    assert.deepEqual(analysis.finished, heights, 'the background run ends with the same stock');
+    if (program.lathe) {
+      const part = finishedPart(sim.map);
+      assert.deepEqual([part.held, part.from, part.to], expect.part, 'finished part');
+    }
     let total = 0, weighted = 0;
     heights.forEach((h, i) => { total += h; weighted += h * (i % 97); });
     close(total, expect.heightSum, 'finished shape', 1e-5, 0.01);
@@ -76,4 +81,12 @@ test('playing in small steps ends with the same part as jumping to the end', () 
   let different = 0;
   stepped.map.heights.forEach((h, i) => { if (Math.abs(h - jumped.map.heights[i]) > 0.05) different++; });
   assert.ok(different < 20, different + ' cells differ');
+});
+
+test('a parted piece drops at once; a held one waits for the jaws', () => {
+  assert.equal(ejection(0, false, 50).open, 0);
+  assert.equal(ejection(0.4, false, 50).open, 4);
+  assert.equal(ejection(0.4, false, 50).drop, 0);
+  assert.ok(ejection(0.6, true, 50).drop > 0);
+  assert.equal(ejection(EJECT_SECONDS, false, 120).drop, 120);
 });
