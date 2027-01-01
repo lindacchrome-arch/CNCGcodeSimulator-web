@@ -38,11 +38,19 @@ This is a practice and checking tool. It does not know your machine, tooling or 
 
 ## For developers
 
-Plain JavaScript modules and WebGL 2, with no libraries and no build step. Serve the folder with any web server (opening `index.html` from disk will not work).
+Plain JavaScript modules and WebGL 2, with no libraries and no build step. Opening `index.html` from disk will not work, so to try changes start the included local server (needs Node.js), then open the address it prints:
+
+```
+node serve.cjs
+```
+
+Run the tests with:
 
 ```
 node --test
 ```
+
+Every change has an issue, and pushing to `main` updates the public site.
 
 | Folder | |
 | --- | --- |
