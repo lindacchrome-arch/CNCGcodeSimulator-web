@@ -98,7 +98,8 @@ export function compensate(prog, ranges) {
   let time = 0;
   for (const s of out) {
     let seconds = s.t1 - s.t0;
-    if (s.feed > 0 && s.type !== 'dwell' && s.type !== 'toolchange')
+    // On the 5-axis mill nothing was moved, and a time may come from the table turning.
+    if (!prog.stock.five && s.feed > 0 && s.type !== 'dwell' && s.type !== 'toolchange')
       seconds = Math.hypot(s.to.x - s.from.x, s.to.y - s.from.y, s.to.z - s.from.z) / s.feed * 60;
     s.t0 = time;
     s.t1 = time += seconds;
