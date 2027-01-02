@@ -458,6 +458,18 @@ export class Simulation {
     const s = this.program.segments.find(x => x.line >= line);
     return s ? s.t0 : this.program.duration;
   }
+  /** When this line has just run, for showing the machine at a line picked in the editor.
+   *  A line that moves nothing shows the nearest line above it that does. */
+  timeAfterLine(line) {
+    const segs = this.program.segments;
+    let moving = 0; // not simply the segment before: subprograms and cycles run out of line order
+    for (const s of segs) if (s.line <= line && s.line > moving) moving = s.line;
+    if (!moving) return 0;
+    let i = segs.findIndex(s => s.line === moving);
+    while (i + 1 < segs.length && segs[i + 1].line === moving) i++;
+    // A hair before the end, so the state still reads as this line and not the next.
+    return Math.max(segs[i].t0, segs[i].t1 - 1e-7);
+  }
   endOfCurrentLine() {
     const segs = this.program.segments;
     if (this.index >= segs.length) return this.program.duration;

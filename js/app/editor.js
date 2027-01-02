@@ -59,7 +59,7 @@ const endsProgram = line => {
 };
 
 export class Editor {
-  constructor({ text, gcode, onChange }) {
+  constructor({ text, gcode, onChange, onPick }) {
     this.gcode = gcode;
     this.lathe = false;
     this.marks = new Map(); // line -> { kind, message }
@@ -72,6 +72,10 @@ export class Editor {
     this.area.value = text;
     this.area.addEventListener('input', () => { this.draw(); onChange(); });
     this.area.addEventListener('scroll', () => this.draw());
+    // A click in the text, but not a drag that selects some of it.
+    this.area.addEventListener('click', () => {
+      if (this.area.selectionStart === this.area.selectionEnd) onPick?.(this.cursorLine());
+    });
     this.area.addEventListener('mousemove', e => this.hover(e));
     this.area.addEventListener('mouseleave', () => this.tip(null));
     this.area.addEventListener('keydown', e => {

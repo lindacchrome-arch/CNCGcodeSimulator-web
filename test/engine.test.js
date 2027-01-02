@@ -46,6 +46,7 @@ for (const { name, source, expect } of reference.programs) {
     const sim = new Simulation(program);
     sim.seek(program.duration);
     const heights = sim.map.heights;
+    for (const [line, time] of expect.jumps) close(sim.timeAfterLine(line), time, 'click on line ' + line);
     assert.equal(heights.length, expect.cells);
     assert.deepEqual(analysis.finished, heights, 'the background run ends with the same stock');
     if (program.lathe) {

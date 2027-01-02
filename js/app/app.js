@@ -197,6 +197,7 @@ async function openFile(path) {
         clearTimeout(parseTimer);
         parseTimer = setTimeout(updateSimulation, 300);
       },
+      onPick: line => { if (doc === active) jumpToLine(line); },
     });
     docs.push(doc);
     $('editors').append(doc.editor.element);
@@ -399,6 +400,18 @@ function togglePlay() {
 }
 const step = () => sim && seek(sim.endOfCurrentLine() + 1e-6);
 const runToCursor = () => sim && active === simDoc && seek(sim.timeOfLine(active.editor.cursorLine()));
+
+// Shows the machine as a line picked in the editor leaves it.
+function jumpToLine(line) {
+  if (!active?.editor.gcode) return;
+  if (active.changed) { // don't wait for the pause after typing
+    clearTimeout(parseTimer);
+    updateSimulation();
+  }
+  if (!sim || active !== simDoc) return;
+  seek(sim.timeAfterLine(line));
+  if (partShown) showPane(false);
+}
 
 const clock = seconds => {
   const s = Math.round(seconds);

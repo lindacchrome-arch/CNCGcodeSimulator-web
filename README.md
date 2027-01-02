@@ -25,6 +25,7 @@ Open `compressor-blade.nc` to machine a turbine compressor blade on a tilting, t
 - **Finished part:** a tab showing the part by itself, to turn and zoom. At the end of a lathe program it also drops off the chuck.
 - **Backgrounds:** View menu: a plain backdrop, or an industrial plant, machine shop or production hall.
 - **Playback:** play, step, scrub, run to the cursor, and slow motion.
+- **Click any line** to see the part as cut up to that line, with the tool where the line leaves it.
 
 ## Your files
 
